@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/baseveo/baseveo-go/callerrole"
 	"github.com/baseveo/baseveo-storage/internal/objects"
 )
 
@@ -172,19 +173,7 @@ func (metadata *Metadata) ListObjects(ctx context.Context, caller objects.Caller
 // asCaller runs work in its own transaction, as the caller's role and with the caller's
 // identity visible to policies through baseveo.user_id() and baseveo.role().
 func (metadata *Metadata) asCaller(ctx context.Context, caller objects.Caller, work func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, metadata.pool, func(transaction pgx.Tx) error {
-		// The role is one of three fixed names checked by the handler; SET ROLE takes no parameter.
-		if _, err := transaction.Exec(ctx, "SET LOCAL ROLE "+pgx.Identifier{caller.Role}.Sanitize()); err != nil {
-			return fmt.Errorf("switch role: %w", err)
-		}
-		if _, err := transaction.Exec(ctx,
-			"SELECT set_config('request.role', $1, true), set_config('request.user_id', $2, true), set_config('statement_timeout', $3, true)",
-			caller.Role, caller.UserID, fmt.Sprintf("%dms", metadata.statementTimeout.Milliseconds()),
-		); err != nil {
-			return fmt.Errorf("set request settings: %w", err)
-		}
-		return work(transaction)
-	})
+	return callerrole.Run(ctx, metadata.pool, callerrole.Caller{Role: caller.Role, UserID: caller.UserID}, metadata.statementTimeout, work)
 }
 
 func objectTargets(object *objects.Object) []any {

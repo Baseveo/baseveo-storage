@@ -1,4 +1,4 @@
-module github.com/marcforlacroix/baseforge-storage
+module github.com/baseveo/baseveo-storage
 
 go 1.26
 

@@ -1,4 +1,4 @@
-// Command storage runs the Baseforge storage service.
+// Command storage runs the Baseveo storage service.
 package main
 
 import (
@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/marcforlacroix/baseforge-storage/internal/health"
+	"github.com/baseveo/baseveo-storage/internal/health"
 )
 
 const (

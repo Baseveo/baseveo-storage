@@ -1,8 +1,8 @@
-# baseforge-storage
+# baseveo-storage
 
 Stockage de fichiers compatible S3, avec contrôle d'accès basé sur les politiques Postgres.
 
-Fait partie de Baseforge, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseforge-docs/architecture.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`.
 
 ## Lancer
 

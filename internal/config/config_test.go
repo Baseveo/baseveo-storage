@@ -1,0 +1,44 @@
+package config_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/baseveo/baseveo-storage/internal/config"
+)
+
+func lookupIn(values map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		value, found := values[name]
+		return value, found
+	}
+}
+
+func TestLoadAppliesDefaults(t *testing.T) {
+	lookup := lookupIn(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo"})
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.Config{
+		Port:             "8004",
+		DatabaseURL:      "postgres://localhost/baseveo",
+		StoragePath:      "/data",
+		MaxFileSize:      50 << 20,
+		StatementTimeout: 10 * time.Second,
+	}, settings)
+}
+
+func TestLoadReportsEveryProblem(t *testing.T) {
+	lookup := lookupIn(map[string]string{"MAX_FILE_SIZE": "-1", "STATEMENT_TIMEOUT": "soon"})
+
+	_, err := config.Load(lookup)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "DATABASE_URL")
+	assert.Contains(t, err.Error(), "MAX_FILE_SIZE")
+	assert.Contains(t, err.Error(), "STATEMENT_TIMEOUT")
+}

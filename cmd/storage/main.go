@@ -1,9 +1,11 @@
-// Command storage runs the Baseveo storage service.
+// Command storage runs the Baseveo storage service: files in buckets, with access decided by
+// Postgres policies.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +13,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/baseveo/baseveo-storage/internal/config"
+	"github.com/baseveo/baseveo-storage/internal/disk"
 	"github.com/baseveo/baseveo-storage/internal/health"
+	"github.com/baseveo/baseveo-storage/internal/objects"
+	"github.com/baseveo/baseveo-storage/internal/postgres"
 )
 
 const (
-	defaultPort       = "8004"
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
 )
@@ -28,23 +35,47 @@ func main() {
 }
 
 func run() error {
-	address := ":" + portFromEnvironment()
+	settings, err := config.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(signalContext, settings.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("create database pool: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(signalContext); err != nil {
+		return fmt.Errorf("reach database: %w", err)
+	}
+	if err := postgres.Migrate(signalContext, pool); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+
+	files, err := disk.New(settings.StoragePath)
+	if err != nil {
+		return err
+	}
+	logger := slog.Default()
+	service := objects.NewService(postgres.NewMetadata(pool, settings.StatementTimeout), files, disk.NewFileID, logger)
 
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("storage"))
+	objects.NewHandler(service, settings.MaxFileSize, logger).Register(router)
 
+	address := ":" + settings.Port
 	server := &http.Server{
 		Addr:              address,
 		Handler:           router,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
-	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "address", address)
+		slog.Info("listening", "address", address, "storage_path", settings.StoragePath)
 		serverErrors <- server.ListenAndServe()
 	}()
 
@@ -61,13 +92,4 @@ func run() error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(shutdownContext)
-}
-
-// portFromEnvironment lets orchestrators override the port while keeping
-// distinct defaults so every service can run side by side on one machine.
-func portFromEnvironment() string {
-	if port := os.Getenv("PORT"); port != "" {
-		return port
-	}
-	return defaultPort
 }

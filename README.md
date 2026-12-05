@@ -83,3 +83,7 @@ docker stop baseveo-storage-test-db
 - Limites de taille et de types par bucket.
 - Nettoyage des fichiers orphelins : un fichier écrit puis refusé est supprimé aussitôt, mais un arrêt brutal entre l'écriture et l'enregistrement peut en laisser un sur disque.
 - Stockage objet distant (S3, R2) à la place du disque local, qui limite le service à une instance.
+
+## Licence
+
+Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.

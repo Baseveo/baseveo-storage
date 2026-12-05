@@ -8,6 +8,7 @@ Service Go de Baseveo : fichiers par buckets, contenu sur disque, métadonnées 
 - `make test-integration` : métadonnées sur un vrai Postgres (`BASEVEO_STORAGE_TEST_DATABASE_URL` vers une base jetable, en superutilisateur) et disque dans des dossiers temporaires
 - `make lint` : golangci-lint v2, fichiers `integration` compris
 - `make check` : lint, tests unitaires et compilation, à lancer avant de rendre une modification
+- CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint, `make test build`, puis `make test-integration` sur un Postgres 18 jetable
 
 ## Structure
 

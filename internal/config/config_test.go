@@ -10,6 +10,8 @@ import (
 	"github.com/baseveo/baseveo-storage/internal/config"
 )
 
+const gatewaySecret = "a-gateway-secret-of-at-least-32-bytes"
+
 func lookupIn(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, found := values[name]
@@ -18,7 +20,7 @@ func lookupIn(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	lookup := lookupIn(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo"})
+	lookup := lookupIn(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "GATEWAY_SECRET": gatewaySecret})
 
 	settings, err := config.Load(lookup)
 
@@ -26,6 +28,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, config.Config{
 		Port:             "8004",
 		DatabaseURL:      "postgres://localhost/baseveo",
+		GatewaySecret:    gatewaySecret,
 		StoragePath:      "/data",
 		MaxFileSize:      50 << 20,
 		StatementTimeout: 10 * time.Second,
@@ -39,6 +42,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "DATABASE_URL")
+	assert.Contains(t, err.Error(), "GATEWAY_SECRET")
 	assert.Contains(t, err.Error(), "MAX_FILE_SIZE")
 	assert.Contains(t, err.Error(), "STATEMENT_TIMEOUT")
 }

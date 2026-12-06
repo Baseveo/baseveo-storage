@@ -54,6 +54,7 @@ Remplacer un fichier (`X-Upsert: true`) demande aussi le droit `UPDATE` sur sa l
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Connexion en superutilisateur au premier démarrage, qui crée les rôles |
+| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
 | `STORAGE_PATH` | `/data` | Dossier du contenu des fichiers |
 | `MAX_FILE_SIZE` | `52428800` (50 Mio) | Taille maximum d'un fichier, en octets |
 | `STATEMENT_TIMEOUT` | `10s` | Durée maximum d'une requête SQL |

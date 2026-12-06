@@ -3,16 +3,21 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/baseveo/baseveo-go/gatewayauth"
 )
 
 const defaultMaxFileSize = 50 << 20
 
 // Config holds the storage service settings.
 type Config struct {
-	Port             string
-	DatabaseURL      string
+	Port        string
+	DatabaseURL string
+	// GatewaySecret is what the gateway sends to show that a request comes from it.
+	GatewaySecret    string
 	StoragePath      string
 	MaxFileSize      int64
 	StatementTimeout time.Duration
@@ -23,12 +28,16 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
 
 	settings := Config{
-		Port:        valueOr(lookup, "PORT", "8004"),
-		DatabaseURL: valueOr(lookup, "DATABASE_URL", ""),
-		StoragePath: valueOr(lookup, "STORAGE_PATH", "/data"),
+		Port:          valueOr(lookup, "PORT", "8004"),
+		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
+		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
+		StoragePath:   valueOr(lookup, "STORAGE_PATH", "/data"),
 	}
 	if settings.DatabaseURL == "" {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
+	}
+	if len(settings.GatewaySecret) < gatewayauth.MinimumSecretBytes {
+		problems = append(problems, fmt.Errorf("GATEWAY_SECRET must be at least %d bytes", gatewayauth.MinimumSecretBytes))
 	}
 
 	maxFileSize, err := strconv.ParseInt(valueOr(lookup, "MAX_FILE_SIZE", strconv.Itoa(defaultMaxFileSize)), 10, 64)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/baseveo/baseveo-go/gatewayauth"
 	"github.com/baseveo/baseveo-storage/internal/config"
 	"github.com/baseveo/baseveo-storage/internal/disk"
 	"github.com/baseveo/baseveo-storage/internal/health"
@@ -62,9 +63,17 @@ func run() error {
 	logger := slog.Default()
 	service := objects.NewService(postgres.NewMetadata(pool, settings.StatementTimeout), files, disk.NewFileID, logger)
 
+	guard, err := gatewayauth.New(settings.GatewaySecret)
+	if err != nil {
+		return fmt.Errorf("create gateway guard: %w", err)
+	}
+
+	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("storage"))
-	objects.NewHandler(service, settings.MaxFileSize, logger).Register(router)
+	api := http.NewServeMux()
+	objects.NewHandler(service, settings.MaxFileSize, logger).Register(api)
+	router.Handle("/", guard.Wrap(api))
 
 	address := ":" + settings.Port
 	server := &http.Server{

@@ -21,12 +21,13 @@ type testServer struct {
 	router   http.Handler
 	metadata *memoryMetadata
 	files    *memoryFiles
+	clock    *clock
 }
 
 func newTestServer() testServer {
-	service, metadata, files := newService()
+	service, metadata, files, now := newServiceWithClock()
 	router := objects.NewHandler(service, maxFileSize, discarded).Routes()
-	return testServer{router: router, metadata: metadata, files: files}
+	return testServer{router: router, metadata: metadata, files: files, clock: now}
 }
 
 func (server testServer) send(t *testing.T, method, target string, body io.Reader, headers map[string]string) *httptest.ResponseRecorder {

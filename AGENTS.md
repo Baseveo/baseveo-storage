@@ -13,7 +13,7 @@ Service Go de Baseveo : fichiers par buckets, contenu sur disque, métadonnées 
 
 ## Structure
 
-- `internal/objects` : domaine (noms, erreurs, interfaces `Metadata` et `Files`), `Service` qui garde contenu et métadonnées cohérents, API HTTP ; erreurs détaillées (décision 0016) dans `errors.go`, écrites par `writeFailure`
+- `internal/objects` : domaine (noms, erreurs, interfaces `Metadata` et `Files`), `Service` qui garde contenu et métadonnées cohérents, API HTTP ; erreurs détaillées (décision 0016) dans `errors.go`, écrites par `writeFailure` ; jetons des URL signées dans `signing.go` (décision 0019)
 - `internal/postgres` : `Metadata` sur le schéma `storage`, exécuté en `SET LOCAL ROLE`, migrations embarquées (`migrations/`)
 - `internal/disk` : `Files` dans un dossier, sous des UUID générés par le service
 - `internal/config` : variables d'environnement
@@ -21,7 +21,8 @@ Service Go de Baseveo : fichiers par buckets, contenu sur disque, métadonnées 
 ## Règles de sécurité à ne pas casser
 
 - Aucun nom choisi par le client n'atteint le disque : le contenu est rangé sous un UUID généré, et `disk` refuse tout autre identifiant.
-- Chaque accès aux métadonnées pour un appelant tourne dans sa propre transaction avec `SET LOCAL ROLE` : la RLS de `storage.objects` décide. Seule la lecture publique s'en passe, et elle filtre sur `buckets.public`.
+- Chaque accès aux métadonnées pour un appelant tourne dans sa propre transaction avec `SET LOCAL ROLE` : la RLS de `storage.objects` décide. Seules la lecture publique, qui filtre sur `buckets.public`, et la lecture par URL signée, appelée uniquement après `URLSigner.Verify`, s'en passent.
+- Une URL signée n'est créée qu'après une lecture de la ligne avec le rôle de l'appelant. Le jeton couvre le bucket, le nom et l'expiration ; la signature se vérifie avant l'expiration, avec `hmac.Equal`. La clé est dérivée de `GATEWAY_SECRET` par HKDF, jamais le secret lui-même.
 - Ordre des opérations : écrire le contenu, puis enregistrer la ligne ; supprimer la ligne, puis le contenu. Un refus de Postgres supprime le contenu qui vient d'être écrit.
 - Les téléchargements gardent `nosniff` et `Content-Security-Policy: sandbox`.
 - Une erreur ne renvoie jamais le `detail` de Postgres : il cite des valeurs de lignes que la RLS peut cacher à l'appelant (`internal/postgres`, `refusal`).

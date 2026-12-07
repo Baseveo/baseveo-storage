@@ -54,8 +54,10 @@ func (handler *Handler) Routes() http.Handler {
 	router.HandleFunc("GET /object/{bucket}/{name...}", handler.withCaller(handler.download))
 	router.HandleFunc("DELETE /object/{bucket}/{name...}", handler.withCaller(handler.remove))
 	router.HandleFunc("GET /list/{bucket}", handler.withCaller(handler.list))
+	router.HandleFunc("POST /sign/{bucket}/{name...}", handler.withCaller(handler.sign))
 	// No identity needed: the gateway lets these through without an API key.
 	router.HandleFunc("GET /public/{bucket}/{name...}", handler.downloadPublic)
+	router.HandleFunc("GET /signed/{bucket}/{name...}", handler.downloadSigned)
 	return httperror.WithJSONErrors(router)
 }
 
@@ -178,6 +180,31 @@ func (handler *Handler) downloadPublic(writer http.ResponseWriter, request *http
 	handler.serveFile(writer, request, object, file, err, publicCacheControl)
 }
 
+type signRequest struct {
+	// ExpiresIn is the lifetime of the URL, in seconds.
+	ExpiresIn int `json:"expires_in"`
+}
+
+func (handler *Handler) sign(writer http.ResponseWriter, request *http.Request, caller Caller) {
+	var body signRequest
+	if !bodyDecoder.Decode(writer, request, &body) {
+		return
+	}
+	signed, err := handler.service.Sign(request.Context(), caller, request.PathValue("bucket"), request.PathValue("name"), body.ExpiresIn)
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, signed)
+}
+
+func (handler *Handler) downloadSigned(writer http.ResponseWriter, request *http.Request) {
+	object, file, err := handler.service.DownloadSigned(request.Context(), request.PathValue("bucket"), request.PathValue("name"), request.URL.Query().Get("token"))
+	// The URL is the permission: a page opened from the file must not learn it from Referer.
+	writer.Header().Set("Referrer-Policy", "no-referrer")
+	handler.serveFile(writer, request, object, file, err, privateCacheControl)
+}
+
 func (handler *Handler) serveFile(writer http.ResponseWriter, request *http.Request, object Object, file io.ReadSeekCloser, err error, cacheControl string) {
 	if err != nil {
 		handler.writeFailure(writer, request, err)
@@ -265,7 +292,16 @@ func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.R
 	var tooLarge *http.MaxBytesError
 	var inputError *InputError
 	var databaseError *DatabaseError
+	var signatureError *SignatureError
 	switch {
+	case errors.As(err, &signatureError) && signatureError.Reason == ReasonMissingToken:
+		writeError(writer, http.StatusBadRequest, errorResponse{
+			Error: "invalid_input", Reason: signatureError.Reason, Message: signatureError.Message, Parameter: "token",
+		})
+	case errors.As(err, &signatureError):
+		writeError(writer, http.StatusForbidden, errorResponse{
+			Error: "invalid_signature", Reason: signatureError.Reason, Message: signatureError.Message, Parameter: "token",
+		})
 	case errors.Is(err, ErrFileTooLarge), errors.As(err, &tooLarge):
 		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
 			Error: "file_too_large", Message: "the file is larger than " + strconv.FormatInt(handler.maxFileSize, 10) + " bytes",

@@ -18,8 +18,16 @@ Le gateway publie le service sous `/storage/v1` et retire ce préfixe. Il fourni
 | `DELETE /object/{bucket}/{nom}` | supprime un fichier | 200 |
 | `GET /list/{bucket}?prefix=&limit=&offset=` | liste les fichiers par nom ; `limit` 100 par défaut, 1000 au plus | 200 |
 | `GET /public/{bucket}/{nom}` | télécharge un fichier d'un bucket public, sans clé ni identité | 200 |
+| `POST /sign/{bucket}/{nom}` | crée une URL signée, corps `{"expires_in": 3600}` (secondes, de 1 à 604800) ; réponse `{"signed_path", "expires_at"}` | 200 |
+| `GET /signed/{bucket}/{nom}?token=` | télécharge un fichier par son URL signée, sans clé ni identité (accepte `Range`) | 200 |
 
 Un nom de fichier est un chemin comme `alice/photo.png` : au plus 1024 octets, sans segment vide, `.` ou `..`, sans caractère de contrôle. Un ID de bucket fait 1 à 63 caractères parmi `a-z`, `0-9`, `-` et `_`.
+
+### URL signées
+
+Une URL signée sert un fichier, même d'un bucket privé, à qui la présente, jusqu'à son expiration : pour un lien envoyé par email ou une balise `<img>`, qui ne peuvent pas porter de jeton. Elle n'est créée que si l'appelant peut lire le fichier à ce moment-là (`GET` sur sa ligne, donc la RLS). Ensuite, elle reste valable jusqu'à `expires_at` même si les politiques changent ; elle cesse de servir le fichier s'il est supprimé, et sert la nouvelle version s'il est remplacé.
+
+`signed_path` est relatif à l'API de storage : l'URL publique est `<projet>/storage/v1` suivi de `signed_path`. Le jeton (`token`) est l'expiration, en secondes Unix, puis un HMAC-SHA256 du bucket, du nom et de cette expiration. La clé est dérivée de `GATEWAY_SECRET` par HKDF : changer ce secret annule toutes les URL signées. Le téléchargement porte en plus `Referrer-Policy: no-referrer`, pour qu'une page ouverte depuis le fichier n'apprenne pas l'URL.
 
 Les téléchargements portent `X-Content-Type-Options: nosniff` et `Content-Security-Policy: sandbox`, pour qu'un HTML ou un SVG envoyé ne puisse pas exécuter de script sur l'origine de l'API. Les fichiers publics sont servis avec `Cache-Control: public, max-age=3600` : un fichier remplacé peut rester en cache une heure.
 
@@ -30,8 +38,9 @@ Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatif
 | `error` | Statut | `reason` |
 | --- | --- | --- |
 | `missing_identity` | 401 | |
-| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation` ; `body_too_large` (413) |
+| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation`, `missing_token` (URL signée sans `token`) ; `body_too_large` (413) |
 | `permission_denied` | 403 | `insufficient_privilege` (droit ou politique RLS) |
+| `invalid_signature` | 403 | `invalid_token` (jeton faux, modifié ou fait pour un autre fichier), `token_expired` ; `parameter` vaut `token`. La signature est vérifiée avant l'expiration : un jeton forgé n'obtient jamais `token_expired` |
 | `not_found` | 404 | aucune (fichier absent ou invisible pour l'appelant), `unknown_route` |
 | `bucket_not_found` | 404 | |
 | `method_not_allowed` | 405 | `expected` et l'en-tête `Allow` donnent les méthodes acceptées |
@@ -73,7 +82,7 @@ Remplacer un fichier (`X-Upsert: true`) demande aussi le droit `UPDATE` sur sa l
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Connexion en superutilisateur au premier démarrage, qui crée les rôles |
-| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
+| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401. La clé des URL signées en est dérivée |
 | `STORAGE_PATH` | `/data` | Dossier du contenu des fichiers |
 | `MAX_FILE_SIZE` | `52428800` (50 Mio) | Taille maximum d'un fichier, en octets |
 | `STATEMENT_TIMEOUT` | `10s` | Durée maximum d'une requête SQL |
@@ -99,7 +108,7 @@ docker stop baseveo-storage-test-db
 
 ## Pas encore fait
 
-- Compatibilité S3 (signatures AWS, multipart), URL signées à durée limitée, transformations d'images.
+- Compatibilité S3 (signatures AWS, multipart), URL signées pour l'envoi d'un fichier, transformations d'images.
 - Limites de taille et de types par bucket.
 - Nettoyage des fichiers orphelins : un fichier écrit puis refusé est supprimé aussitôt, mais un arrêt brutal entre l'écriture et l'enregistrement peut en laisser un sur disque.
 - Stockage objet distant (S3, R2) à la place du disque local, qui limite le service à une instance.

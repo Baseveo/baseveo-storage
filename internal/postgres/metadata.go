@@ -131,6 +131,17 @@ func (metadata *Metadata) GetPublicObject(ctx context.Context, bucket, name stri
 	return object, translateRead(err)
 }
 
+// GetSignedObject reads a description from any bucket. It runs as the service's own user,
+// without a caller role: a valid signed URL is the permission, checked before this call.
+func (metadata *Metadata) GetSignedObject(ctx context.Context, bucket, name string) (objects.Object, error) {
+	var object objects.Object
+	err := metadata.pool.QueryRow(ctx,
+		"SELECT "+objectColumns+" FROM storage.objects WHERE bucket_id = $1 AND name = $2",
+		bucket, name,
+	).Scan(objectTargets(&object)...)
+	return object, translateRead(err)
+}
+
 // DeleteObject removes a description the caller may delete and returns it.
 func (metadata *Metadata) DeleteObject(ctx context.Context, caller objects.Caller, bucket, name string) (objects.Object, error) {
 	var object objects.Object

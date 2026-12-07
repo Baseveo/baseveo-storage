@@ -65,8 +65,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Signed URLs reuse the gateway secret through a derived key: rotating that secret also
+	// cancels every signed URL.
+	signer, err := objects.NewURLSigner(settings.GatewaySecret, time.Now)
+	if err != nil {
+		return err
+	}
 	logger := slog.Default()
-	service := objects.NewService(postgres.NewMetadata(pool, settings.StatementTimeout), files, disk.NewFileID, logger)
+	service := objects.NewService(postgres.NewMetadata(pool, settings.StatementTimeout), files, signer, disk.NewFileID, logger)
 
 	guard, err := gatewayauth.New(settings.GatewaySecret)
 	if err != nil {

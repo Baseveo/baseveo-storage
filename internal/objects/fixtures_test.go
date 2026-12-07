@@ -100,6 +100,15 @@ func (metadata *memoryMetadata) GetPublicObject(_ context.Context, bucket, name 
 	return object, nil
 }
 
+func (metadata *memoryMetadata) GetSignedObject(_ context.Context, bucket, name string) (objects.Object, error) {
+	metadata.calls++
+	object, found := metadata.objects[key(bucket, name)]
+	if !found {
+		return objects.Object{}, objects.ErrNotFound
+	}
+	return object, nil
+}
+
 func (metadata *memoryMetadata) DeleteObject(_ context.Context, _ objects.Caller, bucket, name string) (objects.Object, error) {
 	metadata.calls++
 	if metadata.refusal != nil {
@@ -169,7 +178,27 @@ var (
 	discarded = slog.New(slog.DiscardHandler)
 )
 
+const gatewaySecret = "a gateway secret of at least 32 bytes"
+
+// clock is a settable time, shared by a service and its signer.
+type clock struct{ now time.Time }
+
+func (clock *clock) Now() time.Time { return clock.now }
+
+func newSigner(clock *clock) *objects.URLSigner {
+	signer, err := objects.NewURLSigner(gatewaySecret, clock.Now)
+	if err != nil {
+		panic(err)
+	}
+	return signer
+}
+
 func newService() (*objects.Service, *memoryMetadata, *memoryFiles) {
-	metadata, files := newMemoryMetadata(), newMemoryFiles()
-	return objects.NewService(metadata, files, sequentialFileIDs(), discarded), metadata, files
+	service, metadata, files, _ := newServiceWithClock()
+	return service, metadata, files
+}
+
+func newServiceWithClock() (*objects.Service, *memoryMetadata, *memoryFiles, *clock) {
+	metadata, files, now := newMemoryMetadata(), newMemoryFiles(), &clock{now: uploadedAt}
+	return objects.NewService(metadata, files, newSigner(now), sequentialFileIDs(), discarded), metadata, files, now
 }

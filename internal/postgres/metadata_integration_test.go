@@ -95,6 +95,19 @@ func TestPoliciesDecideWhoReachesAnObject(t *testing.T) {
 	assert.NoError(t, serviceErr)
 }
 
+func TestSignedReadsReachAnyBucketWithoutAPolicy(t *testing.T) {
+	_, metadata := setUp(t)
+	_, _, err := metadata.PutObject(t.Context(), alice, object("avatars", "alice/me.png", "10000000-0000-4000-8000-000000000011"), false)
+	require.NoError(t, err)
+
+	found, err := metadata.GetSignedObject(t.Context(), "avatars", "alice/me.png")
+	_, missingErr := metadata.GetSignedObject(t.Context(), "avatars", "alice/missing.png")
+
+	require.NoError(t, err)
+	assert.Equal(t, "10000000-0000-4000-8000-000000000011", found.FileID)
+	require.ErrorIs(t, missingErr, objects.ErrNotFound)
+}
+
 func TestPoliciesReadTheCallersAppMetadata(t *testing.T) {
 	pool, metadata := setUp(t)
 	_, err := pool.Exec(t.Context(), `

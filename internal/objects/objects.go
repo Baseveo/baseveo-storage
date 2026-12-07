@@ -77,6 +77,9 @@ type Metadata interface {
 	GetObject(ctx context.Context, caller Caller, bucket, name string) (Object, error)
 	// GetPublicObject finds an object of a public bucket, whoever asks.
 	GetPublicObject(ctx context.Context, bucket, name string) (Object, error)
+	// GetSignedObject finds an object in any bucket, whoever asks: it serves signed URLs,
+	// whose token is the permission.
+	GetSignedObject(ctx context.Context, bucket, name string) (Object, error)
 	// DeleteObject removes the description and returns it, with the FileID to remove.
 	DeleteObject(ctx context.Context, caller Caller, bucket, name string) (Object, error)
 	ListObjects(ctx context.Context, caller Caller, bucket string, options ListOptions) ([]Object, error)

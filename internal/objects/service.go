@@ -7,6 +7,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
+	"strings"
+	"time"
 )
 
 const maximumListLimit = 1000
@@ -16,14 +19,68 @@ const maximumListLimit = 1000
 type Service struct {
 	metadata  Metadata
 	files     Files
+	signer    *URLSigner
 	newFileID func() string
 	logger    *slog.Logger
 }
 
-// NewService returns a service storing contents in files and descriptions in metadata.
-// newFileID must return a new unique identifier on each call.
-func NewService(metadata Metadata, files Files, newFileID func() string, logger *slog.Logger) *Service {
-	return &Service{metadata: metadata, files: files, newFileID: newFileID, logger: logger}
+// NewService returns a service storing contents in files and descriptions in metadata, and
+// signing URLs with signer. newFileID must return a new unique identifier on each call.
+func NewService(metadata Metadata, files Files, signer *URLSigner, newFileID func() string, logger *slog.Logger) *Service {
+	return &Service{metadata: metadata, files: files, signer: signer, newFileID: newFileID, logger: logger}
+}
+
+// SignedURL lets anyone who holds it download one object until ExpiresAt.
+type SignedURL struct {
+	// Path is the URL under the storage API, query included, such as
+	// /signed/avatars/alice/me.png?token=...
+	Path      string    `json:"signed_path"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Sign returns a URL that downloads bucket/name without a key for lifetimeSeconds, if the
+// caller may read the object now. Whoever holds the URL can then read it until it expires,
+// even if the policies change: the signer decides who gets it.
+func (service *Service) Sign(ctx context.Context, caller Caller, bucket, name string, lifetimeSeconds int) (SignedURL, error) {
+	if err := checkLocation(bucket, name); err != nil {
+		return SignedURL{}, err
+	}
+	if lifetimeSeconds < minimumSignedURLLifetime || lifetimeSeconds > maximumSignedURLLifetime {
+		return SignedURL{}, &InputError{
+			Reason: ReasonOutOfRange, Parameter: "expires_in",
+			Message: fmt.Sprintf("expires_in must be between %d and %d seconds", minimumSignedURLLifetime, maximumSignedURLLifetime),
+		}
+	}
+	if _, err := service.metadata.GetObject(ctx, caller, bucket, name); err != nil {
+		return SignedURL{}, err
+	}
+	token, expiresAt := service.signer.Sign(bucket, name, time.Duration(lifetimeSeconds)*time.Second)
+	return SignedURL{Path: signedPath(bucket, name, token), ExpiresAt: expiresAt}, nil
+}
+
+// DownloadSigned opens bucket/name for whoever presents a valid token from Sign. The caller
+// must close the file.
+func (service *Service) DownloadSigned(ctx context.Context, bucket, name, token string) (Object, io.ReadSeekCloser, error) {
+	if err := checkLocation(bucket, name); err != nil {
+		return Object{}, nil, err
+	}
+	if err := service.signer.Verify(bucket, name, token); err != nil {
+		return Object{}, nil, err
+	}
+	object, err := service.metadata.GetSignedObject(ctx, bucket, name)
+	if err != nil {
+		return Object{}, nil, err
+	}
+	return service.open(object)
+}
+
+// signedPath escapes each segment of name, so that a name holding ?, # or % stays one path.
+func signedPath(bucket, name, token string) string {
+	segments := strings.Split(name, "/")
+	for index, segment := range segments {
+		segments[index] = url.PathEscape(segment)
+	}
+	return "/signed/" + bucket + "/" + strings.Join(segments, "/") + "?" + url.Values{"token": {token}}.Encode()
 }
 
 // CreateBucket creates a bucket. Only callers with the right to insert into storage.buckets

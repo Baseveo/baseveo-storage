@@ -1,17 +1,15 @@
 package objects
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strconv"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/baseveo/baseveo-go/httperror"
 )
 
 // Identity headers set by the gateway, which removes any value a client sends.
@@ -23,11 +21,13 @@ const (
 )
 
 const (
-	maximumJSONBodyBytes = 64 << 10
-	defaultListLimit     = 100
-	publicCacheControl   = "public, max-age=3600"
-	privateCacheControl  = "private, no-cache"
+	defaultListLimit    = 100
+	publicCacheControl  = "public, max-age=3600"
+	privateCacheControl = "private, no-cache"
 )
+
+// bodyDecoder reads the JSON bodies of the bucket routes, capped at 64 KiB.
+var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_input", MaxBytes: 64 << 10}
 
 // Handler serves the storage API.
 type Handler struct {
@@ -54,13 +54,7 @@ func (handler *Handler) Routes() http.Handler {
 	router.HandleFunc("GET /list/{bucket}", handler.withCaller(handler.list))
 	// No identity needed: the gateway lets these through without an API key.
 	router.HandleFunc("GET /public/{bucket}/{name...}", handler.downloadPublic)
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if _, pattern := router.Handler(request); pattern != "" {
-			router.ServeHTTP(writer, request)
-			return
-		}
-		writeUnmatched(writer, request, router)
-	})
+	return httperror.WithJSONErrors(router)
 }
 
 type callerHandler func(writer http.ResponseWriter, request *http.Request, caller Caller)
@@ -97,7 +91,7 @@ type createBucketRequest struct {
 
 func (handler *Handler) createBucket(writer http.ResponseWriter, request *http.Request, caller Caller) {
 	var body createBucketRequest
-	if !decodeBody(writer, request, &body) {
+	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
 	bucket, err := handler.service.CreateBucket(request.Context(), caller, Bucket{ID: body.ID, Public: body.Public})
@@ -300,126 +294,6 @@ func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.R
 		handler.logger.ErrorContext(request.Context(), "request failed", "method", request.Method, "path", request.URL.Path, "error", err)
 		writeError(writer, http.StatusInternalServerError, errorResponse{Error: "internal_error", Message: "internal error"})
 	}
-}
-
-// decodeBody reads a JSON body into target, or answers why it cannot.
-func decodeBody(writer http.ResponseWriter, request *http.Request, target any) bool {
-	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maximumJSONBodyBytes))
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
-			Error: "invalid_input", Reason: "body_too_large", Message: "request body must not exceed 64 KiB", Parameter: "body",
-		})
-		return false
-	}
-	if err != nil {
-		writeError(writer, http.StatusBadRequest, errorResponse{Error: "invalid_input", Message: "request body could not be read"})
-		return false
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(writer, http.StatusBadRequest, bodyError(body, target, err))
-		return false
-	}
-	return true
-}
-
-func bodyError(body []byte, target any, err error) errorResponse {
-	invalidJSON := errorResponse{Error: "invalid_input", Reason: "invalid_json", Message: "request body must be a JSON object", Parameter: "body"}
-	var syntaxError *json.SyntaxError
-	var typeError *json.UnmarshalTypeError
-	switch {
-	case errors.As(err, &syntaxError):
-		if syntaxError.Offset > 0 && int(syntaxError.Offset) <= len(body) {
-			invalidJSON.Position = utf8.RuneCount(body[:syntaxError.Offset])
-		}
-		return invalidJSON
-	case errors.As(err, &typeError) && typeError.Field != "":
-		return errorResponse{
-			Error: "invalid_input", Reason: "invalid_field_type", Parameter: typeError.Field,
-			Message: fmt.Sprintf("field %q must be %s", typeError.Field, describeType(typeError.Type)),
-		}
-	}
-	// encoding/json has no typed error for an unknown field, only this stable message.
-	if quoted, found := strings.CutPrefix(err.Error(), "json: unknown field "); found {
-		name, unquoteErr := strconv.Unquote(quoted)
-		if unquoteErr == nil {
-			return errorResponse{
-				Error: "invalid_input", Reason: "unknown_field", Message: fmt.Sprintf("unknown field %q", name), Parameter: name, Expected: jsonFields(target),
-			}
-		}
-	}
-	// An empty body, an array or a string: not an object at all.
-	return invalidJSON
-}
-
-// jsonFields lists the JSON names of the fields of the struct target points to, in order.
-func jsonFields(target any) []string {
-	targetType := reflect.TypeOf(target)
-	for targetType.Kind() == reflect.Pointer {
-		targetType = targetType.Elem()
-	}
-	var names []string
-	for field := range targetType.Fields() {
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name != "" && name != "-" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// describeType names a JSON type the way a client sees it.
-func describeType(goType reflect.Type) string {
-	switch goType.Kind() {
-	case reflect.Bool:
-		return "a boolean"
-	case reflect.String:
-		return "a string"
-	default:
-		return "a " + goType.String()
-	}
-}
-
-// writeUnmatched lets the router decide between 404 and 405, and which methods to put in
-// Allow, then answers in JSON.
-func writeUnmatched(writer http.ResponseWriter, request *http.Request, router *http.ServeMux) {
-	outcome := &statusRecorder{header: http.Header{}}
-	router.ServeHTTP(outcome, request)
-	switch outcome.status {
-	case http.StatusNotFound:
-		writeError(writer, http.StatusNotFound, errorResponse{
-			Error: "not_found", Reason: "unknown_route", Message: "no route " + request.Method + " " + request.URL.Path,
-		})
-	case http.StatusMethodNotAllowed:
-		allow := outcome.header.Get("Allow")
-		writer.Header().Set("Allow", allow)
-		writeError(writer, http.StatusMethodNotAllowed, errorResponse{
-			Error: "method_not_allowed", Message: request.Method + " is not accepted on " + request.URL.Path, Expected: strings.Split(allow, ", "),
-		})
-	default:
-		// Redirects to the clean form of a path: nothing to translate.
-		router.ServeHTTP(writer, request)
-	}
-}
-
-// statusRecorder keeps the status and headers a handler writes, and drops its body.
-type statusRecorder struct {
-	header http.Header
-	status int
-}
-
-func (recorder *statusRecorder) Header() http.Header { return recorder.header }
-
-func (recorder *statusRecorder) WriteHeader(status int) { recorder.status = status }
-
-func (recorder *statusRecorder) Write(body []byte) (int, error) {
-	if recorder.status == 0 {
-		recorder.status = http.StatusOK
-	}
-	return len(body), nil
 }
 
 func writeError(writer http.ResponseWriter, status int, response errorResponse) {

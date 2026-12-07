@@ -141,7 +141,7 @@ func TestBucketBodyErrorsPointAtTheMistake(t *testing.T) {
 		},
 		{
 			name: "wrong type", body: `{"id":"photos","public":"yes"}`,
-			expected: detailedError{Error: "invalid_input", Reason: "invalid_field_type", Parameter: "public", Message: `field "public" must be a boolean`},
+			expected: detailedError{Error: "invalid_input", Reason: "invalid_field_type", Parameter: "public", Message: `field "public" must be true or false`},
 		},
 	}
 

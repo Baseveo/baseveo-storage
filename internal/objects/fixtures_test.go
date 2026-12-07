@@ -21,6 +21,8 @@ type memoryMetadata struct {
 	objects map[string]objects.Object
 	refusal error
 	calls   int
+	// lastCaller is the caller of the last ListBuckets.
+	lastCaller objects.Caller
 }
 
 func newMemoryMetadata() *memoryMetadata {
@@ -45,8 +47,9 @@ func (metadata *memoryMetadata) CreateBucket(_ context.Context, _ objects.Caller
 	return bucket, nil
 }
 
-func (metadata *memoryMetadata) ListBuckets(context.Context, objects.Caller) ([]objects.Bucket, error) {
+func (metadata *memoryMetadata) ListBuckets(_ context.Context, caller objects.Caller) ([]objects.Bucket, error) {
 	metadata.calls++
+	metadata.lastCaller = caller
 	return nil, metadata.refusal
 }
 

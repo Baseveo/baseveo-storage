@@ -32,6 +32,9 @@ const (
 type Caller struct {
 	Role   string
 	UserID string
+	// UserMetadata and AppMetadata are the JSON objects of the caller's token, empty without one.
+	UserMetadata string
+	AppMetadata  string
 }
 
 // Bucket groups objects. Objects of a public bucket can be read by anyone with their URL.

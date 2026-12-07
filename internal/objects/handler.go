@@ -14,8 +14,10 @@ import (
 
 // Identity headers set by the gateway, which removes any value a client sends.
 const (
-	RoleHeader   = "X-Baseveo-Role"
-	UserIDHeader = "X-Baseveo-User-Id"
+	RoleHeader         = "X-Baseveo-Role"
+	UserIDHeader       = "X-Baseveo-User-Id"
+	UserMetadataHeader = "X-Baseveo-User-Metadata"
+	AppMetadataHeader  = "X-Baseveo-App-Metadata"
 	// UpsertHeader set to "true" lets an upload replace an existing object.
 	UpsertHeader = "X-Upsert"
 )
@@ -73,7 +75,12 @@ func (handler *Handler) withCaller(next callerHandler) http.HandlerFunc {
 // callerFrom reads the identity the gateway set. Only the three API roles are accepted, so a
 // request can never run as the service's own database user.
 func callerFrom(request *http.Request) (Caller, bool) {
-	caller := Caller{Role: request.Header.Get(RoleHeader), UserID: request.Header.Get(UserIDHeader)}
+	caller := Caller{
+		Role:         request.Header.Get(RoleHeader),
+		UserID:       request.Header.Get(UserIDHeader),
+		UserMetadata: request.Header.Get(UserMetadataHeader),
+		AppMetadata:  request.Header.Get(AppMetadataHeader),
+	}
 	switch caller.Role {
 	case RoleAnonymous, RoleService:
 		return Caller{Role: caller.Role}, true

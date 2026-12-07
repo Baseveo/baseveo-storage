@@ -220,6 +220,19 @@ func TestUnknownObjectsAnswerNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, recorder.Code)
 }
 
+func TestTheCallersMetadataReachesTheDatabase(t *testing.T) {
+	server := newTestServer()
+
+	server.send(t, http.MethodGet, "/bucket", nil, map[string]string{
+		objects.RoleHeader: "authenticated", objects.UserIDHeader: "alice-id",
+		objects.UserMetadataHeader: `{"name":"Alice"}`, objects.AppMetadataHeader: `{"plan":"pro"}`,
+	})
+
+	assert.Equal(t, objects.Caller{
+		Role: "authenticated", UserID: "alice-id", UserMetadata: `{"name":"Alice"}`, AppMetadata: `{"plan":"pro"}`,
+	}, server.metadata.lastCaller)
+}
+
 func TestCreateBucketReadsItsDescription(t *testing.T) {
 	server := newTestServer()
 

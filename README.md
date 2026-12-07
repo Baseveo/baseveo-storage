@@ -59,6 +59,13 @@ CREATE POLICY write_own_documents ON storage.objects FOR INSERT TO authenticated
     WITH CHECK (bucket_id = 'documents' AND owner = baseveo.user_id());
 ```
 
+Lecture réservée aux abonnés, selon `app_metadata` du jeton, que seul `service_role` écrit (`baseveo.user_metadata()` rend de même l'objet que l'utilisateur écrit, à ne pas utiliser pour décider d'un accès) :
+
+```sql
+CREATE POLICY paying_readers ON storage.objects FOR SELECT TO authenticated
+    USING (bucket_id = 'reports' AND baseveo.app_metadata()->>'plan' = 'pro');
+```
+
 Remplacer un fichier (`X-Upsert: true`) demande aussi le droit `UPDATE` sur sa ligne.
 
 ## Configuration

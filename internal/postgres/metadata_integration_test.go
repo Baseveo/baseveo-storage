@@ -95,6 +95,26 @@ func TestPoliciesDecideWhoReachesAnObject(t *testing.T) {
 	assert.NoError(t, serviceErr)
 }
 
+func TestPoliciesReadTheCallersAppMetadata(t *testing.T) {
+	pool, metadata := setUp(t)
+	_, err := pool.Exec(t.Context(), `
+		CREATE POLICY paying_readers ON storage.objects FOR SELECT TO authenticated
+			USING (bucket_id = 'reports' AND baseveo.app_metadata()->>'plan' = 'pro')`)
+	require.NoError(t, err)
+	_, err = metadata.CreateBucket(t.Context(), service, objects.Bucket{ID: "reports"})
+	require.NoError(t, err)
+	_, _, err = metadata.PutObject(t.Context(), service, object("reports", "q4.pdf", "10000000-0000-4000-8000-000000000009"), false)
+	require.NoError(t, err)
+	paying := objects.Caller{Role: objects.RoleAuthenticated, UserID: aliceID, AppMetadata: `{"plan":"pro"}`}
+	free := objects.Caller{Role: objects.RoleAuthenticated, UserID: aliceID, AppMetadata: `{"plan":"free"}`}
+
+	_, payingErr := metadata.GetObject(t.Context(), paying, "reports", "q4.pdf")
+	_, freeErr := metadata.GetObject(t.Context(), free, "reports", "q4.pdf")
+
+	require.NoError(t, payingErr)
+	require.ErrorIs(t, freeErr, objects.ErrNotFound)
+}
+
 func TestWritesOutsideThePoliciesAreRefused(t *testing.T) {
 	tests := []struct {
 		name   string

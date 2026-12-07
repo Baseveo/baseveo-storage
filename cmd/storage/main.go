@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -66,7 +67,17 @@ func run() error {
 		return err
 	}
 	logger := slog.Default()
-	service := objects.NewService(postgres.NewMetadata(pool, settings.StatementTimeout), files, disk.NewFileID, logger)
+	service := objects.NewService(objects.Dependencies{
+		Metadata:  postgres.NewMetadata(pool, settings.StatementTimeout),
+		Files:     files,
+		NewFileID: disk.NewFileID,
+		NewSecret: newSecret,
+		// The gateway secret is the service's own, so signed URLs need no setting of their own.
+		SigningSecret: []byte(settings.GatewaySecret),
+		MaxFileSize:   settings.MaxFileSize,
+		Now:           time.Now,
+		Logger:        logger,
+	})
 
 	guard, err := gatewayauth.New(settings.GatewaySecret)
 	if err != nil {
@@ -104,4 +115,9 @@ func run() error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(shutdownContext)
+}
+
+// newSecret returns an upload token: 256 random bits, as text for URLs.
+func newSecret() string {
+	return rand.Text() + rand.Text()
 }

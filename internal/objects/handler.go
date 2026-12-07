@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
 
 	"github.com/baseveo/baseveo-go/httperror"
@@ -24,12 +26,11 @@ const (
 
 const (
 	defaultListLimit    = 100
-	publicCacheControl  = "public, max-age=3600"
 	privateCacheControl = "private, no-cache"
 )
 
-// bodyDecoder reads the JSON bodies of the bucket routes, capped at 64 KiB.
-var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_input", MaxBytes: 64 << 10}
+// bodyDecoder reads the JSON bodies of the API, capped at 1 MiB: enough for 1000 names.
+var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_input", MaxBytes: 1 << 20}
 
 // Handler serves the storage API.
 type Handler struct {
@@ -43,18 +44,32 @@ func NewHandler(service *Service, maxFileSize int64, logger *slog.Logger) *Handl
 	return &Handler{service: service, maxFileSize: maxFileSize, logger: logger}
 }
 
-// Routes returns the API. Its routes have no /storage/v1 prefix: the gateway strips it.
+// Routes returns the API. Its routes have no /storage/v1 prefix: the gateway strips it. Routes
+// other than /object take a fixed first segment, so that no bucket ID can shadow them.
 // Requests no route serves get a JSON error like every other error of the API.
 func (handler *Handler) Routes() http.Handler {
 	router := http.NewServeMux()
 	router.HandleFunc("POST /bucket", handler.withCaller(handler.createBucket))
 	router.HandleFunc("GET /bucket", handler.withCaller(handler.listBuckets))
+	router.HandleFunc("GET /bucket/{bucket}", handler.withCaller(handler.getBucket))
+	router.HandleFunc("PUT /bucket/{bucket}", handler.withCaller(handler.updateBucket))
 	router.HandleFunc("DELETE /bucket/{bucket}", handler.withCaller(handler.deleteBucket))
+	router.HandleFunc("POST /bucket/{bucket}/empty", handler.withCaller(handler.emptyBucket))
 	router.HandleFunc("POST /object/{bucket}/{name...}", handler.withCaller(handler.upload))
 	router.HandleFunc("GET /object/{bucket}/{name...}", handler.withCaller(handler.download))
 	router.HandleFunc("DELETE /object/{bucket}/{name...}", handler.withCaller(handler.remove))
+	router.HandleFunc("DELETE /object/{bucket}", handler.withCaller(handler.removeMany))
+	router.HandleFunc("GET /info/{bucket}/{name...}", handler.withCaller(handler.info))
 	router.HandleFunc("GET /list/{bucket}", handler.withCaller(handler.list))
-	// No identity needed: the gateway lets these through without an API key.
+	router.HandleFunc("POST /move", handler.withCaller(handler.move))
+	router.HandleFunc("POST /copy", handler.withCaller(handler.copy))
+	router.HandleFunc("POST /sign/{bucket}/{name...}", handler.withCaller(handler.signURL))
+	router.HandleFunc("POST /sign/{bucket}", handler.withCaller(handler.signURLs))
+	router.HandleFunc("POST /upload/sign/{bucket}/{name...}", handler.withCaller(handler.signUpload))
+	// No identity needed: the gateway lets these through without an API key. A signed request
+	// is allowed by its token, a public download by its bucket.
+	router.HandleFunc("GET /sign/{bucket}/{name...}", handler.downloadSigned)
+	router.HandleFunc("PUT /upload/sign/{bucket}/{name...}", handler.uploadSigned)
 	router.HandleFunc("GET /public/{bucket}/{name...}", handler.downloadPublic)
 	return httperror.WithJSONErrors(router)
 }
@@ -91,93 +106,12 @@ func callerFrom(request *http.Request) (Caller, bool) {
 	}
 }
 
-type createBucketRequest struct {
-	ID     string `json:"id"`
-	Public bool   `json:"public"`
+// pathLocation is the bucket and object name of the request path.
+func pathLocation(request *http.Request) Location {
+	return Location{Bucket: request.PathValue("bucket"), Name: request.PathValue("name")}
 }
 
-func (handler *Handler) createBucket(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	var body createBucketRequest
-	if !bodyDecoder.Decode(writer, request, &body) {
-		return
-	}
-	bucket, err := handler.service.CreateBucket(request.Context(), caller, Bucket{ID: body.ID, Public: body.Public})
-	if errors.Is(err, ErrAlreadyExists) {
-		writeError(writer, http.StatusConflict, errorResponse{
-			Error: "already_exists", Reason: "bucket_exists", Message: fmt.Sprintf("bucket %q already exists", body.ID), Parameter: "id",
-		})
-		return
-	}
-	if err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	writeJSON(writer, http.StatusCreated, bucket)
-}
-
-func (handler *Handler) listBuckets(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	buckets, err := handler.service.ListBuckets(request.Context(), caller)
-	if err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	if buckets == nil {
-		buckets = []Bucket{} // an empty JSON array, not null
-	}
-	writeJSON(writer, http.StatusOK, buckets)
-}
-
-func (handler *Handler) deleteBucket(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	if err := handler.service.DeleteBucket(request.Context(), caller, request.PathValue("bucket")); err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	writer.WriteHeader(http.StatusNoContent)
-}
-
-func (handler *Handler) upload(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	if request.ContentLength > handler.maxFileSize {
-		handler.writeFailure(writer, request, ErrFileTooLarge)
-		return
-	}
-	object, created, err := handler.service.Upload(
-		request.Context(),
-		caller,
-		request.PathValue("bucket"),
-		request.PathValue("name"),
-		request.Header.Get("Content-Type"),
-		http.MaxBytesReader(writer, request.Body, handler.maxFileSize),
-		request.Header.Get(UpsertHeader) == "true",
-	)
-	if errors.Is(err, ErrAlreadyExists) {
-		writeError(writer, http.StatusConflict, errorResponse{
-			Error: "already_exists", Reason: "object_exists", Parameter: UpsertHeader, Expected: []string{"true"},
-			Message: fmt.Sprintf("object %q already exists in bucket %q: send %s: true to replace it",
-				request.PathValue("name"), request.PathValue("bucket"), UpsertHeader),
-		})
-		return
-	}
-	if err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	status := http.StatusOK
-	if created {
-		status = http.StatusCreated
-	}
-	writeJSON(writer, status, object)
-}
-
-func (handler *Handler) download(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	object, file, err := handler.service.Download(request.Context(), caller, request.PathValue("bucket"), request.PathValue("name"))
-	handler.serveFile(writer, request, object, file, err, privateCacheControl)
-}
-
-func (handler *Handler) downloadPublic(writer http.ResponseWriter, request *http.Request) {
-	object, file, err := handler.service.DownloadPublic(request.Context(), request.PathValue("bucket"), request.PathValue("name"))
-	handler.serveFile(writer, request, object, file, err, publicCacheControl)
-}
-
+// serveFile writes an opened file. cacheControl is what the response may be cached with.
 func (handler *Handler) serveFile(writer http.ResponseWriter, request *http.Request, object Object, file io.ReadSeekCloser, err error, cacheControl string) {
 	if err != nil {
 		handler.writeFailure(writer, request, err)
@@ -192,50 +126,21 @@ func (handler *Handler) serveFile(writer http.ResponseWriter, request *http.Requ
 	headers := writer.Header()
 	headers.Set("Content-Type", object.ContentType)
 	headers.Set("Cache-Control", cacheControl)
+	// The file ID changes with every upload, so it identifies these exact contents.
+	headers.Set("ETag", strconv.Quote(object.FileID))
 	headers.Set("X-Content-Type-Options", "nosniff")
 	// Uploaded HTML or SVG is served from the API's origin: the sandbox keeps its scripts from
 	// running there, where they could read the caller's session.
 	headers.Set("Content-Security-Policy", "sandbox")
-	// ServeContent answers Range and If-Modified-Since requests too.
+	if query := request.URL.Query(); query.Has("download") {
+		filename := query.Get("download")
+		if filename == "" {
+			filename = path.Base(object.Name)
+		}
+		headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	}
+	// ServeContent answers HEAD, Range, If-None-Match and If-Modified-Since requests too.
 	http.ServeContent(writer, request, object.Name, object.UpdatedAt, file)
-}
-
-func (handler *Handler) remove(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	object, err := handler.service.Delete(request.Context(), caller, request.PathValue("bucket"), request.PathValue("name"))
-	if err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	writeJSON(writer, http.StatusOK, object)
-}
-
-func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, caller Caller) {
-	parameters := request.URL.Query()
-	options := ListOptions{Prefix: parameters.Get("prefix"), Limit: defaultListLimit}
-	for name, target := range map[string]*int{"limit": &options.Limit, "offset": &options.Offset} {
-		value := parameters.Get(name)
-		if value == "" {
-			continue
-		}
-		parsed, err := strconv.Atoi(value)
-		if err != nil {
-			writeError(writer, http.StatusBadRequest, errorResponse{
-				Error: "invalid_input", Reason: "invalid_integer", Message: fmt.Sprintf("%s %q is not an integer", name, value), Parameter: name,
-			})
-			return
-		}
-		*target = parsed
-	}
-
-	objects, err := handler.service.List(request.Context(), caller, request.PathValue("bucket"), options)
-	if err != nil {
-		handler.writeFailure(writer, request, err)
-		return
-	}
-	if objects == nil {
-		objects = []Object{} // an empty JSON array, not null
-	}
-	writeJSON(writer, http.StatusOK, objects)
 }
 
 // errorResponse is the error format of decision 0016: error and message always, the other
@@ -262,17 +167,22 @@ var conditionNames = map[string]string{
 
 func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.Request, err error) {
 	bucket, name := request.PathValue("bucket"), request.PathValue("name")
-	var tooLarge *http.MaxBytesError
+	var maxBytes *http.MaxBytesError
+	var tooLarge *FileTooLargeError
 	var inputError *InputError
 	var databaseError *DatabaseError
 	switch {
-	case errors.Is(err, ErrFileTooLarge), errors.As(err, &tooLarge):
+	case errors.As(err, &tooLarge):
+		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
+			Error: "file_too_large", Message: "the file is larger than " + strconv.FormatInt(tooLarge.Limit, 10) + " bytes",
+		})
+	case errors.Is(err, ErrFileTooLarge), errors.As(err, &maxBytes):
 		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
 			Error: "file_too_large", Message: "the file is larger than " + strconv.FormatInt(handler.maxFileSize, 10) + " bytes",
 		})
 	case errors.As(err, &inputError):
 		writeError(writer, http.StatusBadRequest, errorResponse{
-			Error: "invalid_input", Reason: inputError.Reason, Message: inputError.Message, Parameter: inputError.Parameter,
+			Error: "invalid_input", Reason: inputError.Reason, Message: inputError.Message, Parameter: inputError.Parameter, Expected: inputError.Expected,
 		})
 	case errors.As(err, &databaseError):
 		status, code := http.StatusBadRequest, "invalid_input"
@@ -282,6 +192,11 @@ func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.R
 		writeError(writer, status, errorResponse{
 			Error: code, Reason: conditionNames[databaseError.Code], Message: databaseError.Message, Code: databaseError.Code,
 			Hint: databaseError.Hint, Table: databaseError.Table, Column: databaseError.Column, Constraint: databaseError.Constraint,
+		})
+	case errors.Is(err, ErrInvalidSignature):
+		// Forged, expired, used up or for other contents: the client needs a new link in every case.
+		writeError(writer, http.StatusBadRequest, errorResponse{
+			Error: "invalid_signature", Parameter: "token", Message: "the token is invalid, expired, already used or made for another file",
 		})
 	case errors.Is(err, ErrNotFound):
 		writeError(writer, http.StatusNotFound, errorResponse{
@@ -293,7 +208,7 @@ func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.R
 		})
 	case errors.Is(err, ErrBucketNotEmpty):
 		writeError(writer, http.StatusConflict, errorResponse{
-			Error: "bucket_not_empty", Message: fmt.Sprintf("bucket %q still has objects: delete them first", bucket),
+			Error: "bucket_not_empty", Message: fmt.Sprintf("bucket %q still has objects: empty it first", bucket),
 		})
 	case errors.Is(err, ErrPermissionDenied):
 		writeError(writer, http.StatusForbidden, errorResponse{Error: "permission_denied", Message: err.Error()})

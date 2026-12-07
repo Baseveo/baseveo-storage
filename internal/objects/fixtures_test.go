@@ -6,6 +6,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"slices"
+	"sort"
 	"strconv"
 	"time"
 
@@ -21,14 +23,19 @@ type memoryMetadata struct {
 	objects map[string]objects.Object
 	refusal error
 	calls   int
+	// uploadTokens are the saved upload tokens, by hash.
+	uploadTokens map[string]objects.UploadToken
 	// lastCaller is the caller of the last ListBuckets.
 	lastCaller objects.Caller
+	// lastPutCaller is the caller of the last PutObject.
+	lastPutCaller objects.Caller
 }
 
 func newMemoryMetadata() *memoryMetadata {
 	return &memoryMetadata{
-		buckets: map[string]objects.Bucket{"avatars": {ID: "avatars"}, "logos": {ID: "logos", Public: true}},
-		objects: map[string]objects.Object{},
+		buckets:      map[string]objects.Bucket{"avatars": {ID: "avatars"}, "logos": {ID: "logos", Public: true}},
+		objects:      map[string]objects.Object{},
+		uploadTokens: map[string]objects.UploadToken{},
 	}
 }
 
@@ -42,7 +49,7 @@ func (metadata *memoryMetadata) CreateBucket(_ context.Context, _ objects.Caller
 	if _, found := metadata.buckets[bucket.ID]; found {
 		return objects.Bucket{}, objects.ErrAlreadyExists
 	}
-	bucket.CreatedAt = uploadedAt
+	bucket.CreatedAt, bucket.UpdatedAt = uploadedAt, uploadedAt
 	metadata.buckets[bucket.ID] = bucket
 	return bucket, nil
 }
@@ -62,8 +69,9 @@ func (metadata *memoryMetadata) DeleteBucket(_ context.Context, _ objects.Caller
 	return nil
 }
 
-func (metadata *memoryMetadata) PutObject(_ context.Context, _ objects.Caller, object objects.Object, replace bool) (objects.Object, string, error) {
+func (metadata *memoryMetadata) PutObject(_ context.Context, caller objects.Caller, object objects.Object, replace bool) (objects.Object, string, error) {
 	metadata.calls++
+	metadata.lastPutCaller = caller
 	if metadata.refusal != nil {
 		return objects.Object{}, "", metadata.refusal
 	}
@@ -118,6 +126,137 @@ func (metadata *memoryMetadata) ListObjects(_ context.Context, _ objects.Caller,
 	return nil, metadata.refusal
 }
 
+func (metadata *memoryMetadata) GetBucket(_ context.Context, _ objects.Caller, id string) (objects.Bucket, error) {
+	metadata.calls++
+	if metadata.refusal != nil {
+		return objects.Bucket{}, metadata.refusal
+	}
+	return metadata.BucketLimits(context.Background(), id)
+}
+
+func (metadata *memoryMetadata) UpdateBucket(_ context.Context, _ objects.Caller, id string, update objects.BucketUpdate) (objects.Bucket, error) {
+	metadata.calls++
+	if metadata.refusal != nil {
+		return objects.Bucket{}, metadata.refusal
+	}
+	bucket, found := metadata.buckets[id]
+	if !found {
+		return objects.Bucket{}, objects.ErrBucketNotFound
+	}
+	if update.Public != nil {
+		bucket.Public = *update.Public
+	}
+	if update.FileSizeLimit.Set {
+		bucket.FileSizeLimit = update.FileSizeLimit.Value
+	}
+	if update.AllowedMimeTypes.Set {
+		bucket.AllowedMimeTypes = nil
+		if update.AllowedMimeTypes.Value != nil {
+			bucket.AllowedMimeTypes = *update.AllowedMimeTypes.Value
+		}
+	}
+	metadata.buckets[id] = bucket
+	return bucket, nil
+}
+
+func (metadata *memoryMetadata) BucketLimits(_ context.Context, id string) (objects.Bucket, error) {
+	bucket, found := metadata.buckets[id]
+	if !found {
+		return objects.Bucket{}, objects.ErrBucketNotFound
+	}
+	return bucket, nil
+}
+
+func (metadata *memoryMetadata) MoveObject(_ context.Context, _ objects.Caller, from, to objects.Location) (objects.Object, error) {
+	metadata.calls++
+	if metadata.refusal != nil {
+		return objects.Object{}, metadata.refusal
+	}
+	object, found := metadata.objects[key(from.Bucket, from.Name)]
+	if !found {
+		return objects.Object{}, objects.ErrNotFound
+	}
+	if _, taken := metadata.objects[key(to.Bucket, to.Name)]; taken {
+		return objects.Object{}, objects.ErrAlreadyExists
+	}
+	delete(metadata.objects, key(from.Bucket, from.Name))
+	object.Bucket, object.Name = to.Bucket, to.Name
+	metadata.objects[key(to.Bucket, to.Name)] = object
+	return object, nil
+}
+
+func (metadata *memoryMetadata) DeleteObjects(_ context.Context, _ objects.Caller, bucket string, names []string) ([]objects.Object, error) {
+	metadata.calls++
+	if metadata.refusal != nil {
+		return nil, metadata.refusal
+	}
+	var deleted []objects.Object
+	for _, name := range names {
+		if object, found := metadata.objects[key(bucket, name)]; found {
+			deleted = append(deleted, object)
+			delete(metadata.objects, key(bucket, name))
+		}
+	}
+	return deleted, nil
+}
+
+// DeleteSomeObjects goes by name like Postgres; names starting with "kept/" are seen but not
+// deleted, as a policy that allows SELECT but not DELETE would.
+func (metadata *memoryMetadata) DeleteSomeObjects(_ context.Context, _ objects.Caller, bucket, after string, limit int) ([]objects.Object, string, error) {
+	metadata.calls++
+	if metadata.refusal != nil {
+		return nil, "", metadata.refusal
+	}
+	var names []string
+	for _, object := range metadata.objects {
+		if object.Bucket == bucket && object.Name > after {
+			names = append(names, object.Name)
+		}
+	}
+	sort.Strings(names)
+	next := ""
+	if len(names) > limit {
+		names = names[:limit]
+	}
+	if len(names) == limit {
+		next = names[len(names)-1]
+	}
+	var deleted []objects.Object
+	for _, name := range names {
+		if len(name) >= 5 && name[:5] == "kept/" {
+			continue
+		}
+		deleted = append(deleted, metadata.objects[key(bucket, name)])
+		delete(metadata.objects, key(bucket, name))
+	}
+	return deleted, next, nil
+}
+
+func (metadata *memoryMetadata) GetSignedObject(_ context.Context, location objects.Location, fileID string) (objects.Object, error) {
+	object, found := metadata.objects[key(location.Bucket, location.Name)]
+	if !found || object.FileID != fileID {
+		return objects.Object{}, objects.ErrNotFound
+	}
+	return object, nil
+}
+
+func (metadata *memoryMetadata) SaveUploadToken(_ context.Context, token objects.UploadToken) error {
+	if _, found := metadata.buckets[token.Location.Bucket]; !found {
+		return objects.ErrBucketNotFound
+	}
+	metadata.uploadTokens[string(token.Hash)] = token
+	return nil
+}
+
+func (metadata *memoryMetadata) UseUploadToken(_ context.Context, hash []byte, now time.Time) (objects.UploadToken, error) {
+	token, found := metadata.uploadTokens[string(hash)]
+	delete(metadata.uploadTokens, string(hash))
+	if !found || !now.Before(token.ExpiresAt) {
+		return objects.UploadToken{}, objects.ErrInvalidSignature
+	}
+	return token, nil
+}
+
 // memoryFiles keeps contents in a map and records what was removed.
 type memoryFiles struct {
 	contents map[string][]byte
@@ -164,12 +303,53 @@ func sequentialFileIDs() func() string {
 	}
 }
 
+// sequentialSecrets returns secret-1, secret-2... as upload tokens.
+func sequentialSecrets() func() string {
+	next := 0
+	return func() string {
+		next++
+		return "secret-" + strconv.Itoa(next)
+	}
+}
+
+// testClock is a settable time for signed URLs and upload tokens.
+type testClock struct{ now time.Time }
+
+func (clock *testClock) Now() time.Time { return clock.now }
+
+func (clock *testClock) Advance(duration time.Duration) { clock.now = clock.now.Add(duration) }
+
 var (
 	alice     = objects.Caller{Role: objects.RoleAuthenticated, UserID: "alice-id"}
 	discarded = slog.New(slog.DiscardHandler)
 )
 
+// serviceMaxFileSize is the service's own cap in tests.
+const serviceMaxFileSize = 16
+
+type serviceFixture struct {
+	service  *objects.Service
+	metadata *memoryMetadata
+	files    *memoryFiles
+	clock    *testClock
+}
+
+func newServiceFixture() serviceFixture {
+	metadata, files, clock := newMemoryMetadata(), newMemoryFiles(), &testClock{now: uploadedAt}
+	service := objects.NewService(objects.Dependencies{
+		Metadata: metadata, Files: files, NewFileID: sequentialFileIDs(), NewSecret: sequentialSecrets(),
+		SigningSecret: []byte("a gateway secret of at least thirty-two bytes"), MaxFileSize: serviceMaxFileSize,
+		Now: clock.Now, Logger: discarded,
+	})
+	return serviceFixture{service: service, metadata: metadata, files: files, clock: clock}
+}
+
 func newService() (*objects.Service, *memoryMetadata, *memoryFiles) {
-	metadata, files := newMemoryMetadata(), newMemoryFiles()
-	return objects.NewService(metadata, files, sequentialFileIDs(), discarded), metadata, files
+	fixture := newServiceFixture()
+	return fixture.service, fixture.metadata, fixture.files
+}
+
+// contains reports whether objects holds one named name.
+func contains(found []objects.Object, name string) bool {
+	return slices.ContainsFunc(found, func(object objects.Object) bool { return object.Name == name })
 }

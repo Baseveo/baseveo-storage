@@ -1,6 +1,7 @@
 package objects_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -15,13 +16,13 @@ import (
 func TestUploadStoresContentsThenTheirDescription(t *testing.T) {
 	service, metadata, files := newService()
 
-	object, created, err := service.Upload(t.Context(), alice, "avatars", "alice/me.png", "image/png", strings.NewReader("png bytes"), false)
+	object, created, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "alice/me.png"}, ContentType: "image/png", Content: strings.NewReader("png bytes"), Replace: false})
 
 	require.NoError(t, err)
 	assert.True(t, created)
 	assert.Equal(t, objects.Object{
-		Bucket: "avatars", Name: "alice/me.png", Size: 9, ContentType: "image/png",
-		CreatedAt: uploadedAt, UpdatedAt: uploadedAt, FileID: "file-1",
+		Bucket: "avatars", Name: "alice/me.png", Size: 9, ContentType: "image/png", CacheControl: "max-age=3600",
+		UserMetadata: json.RawMessage(`{}`), CreatedAt: uploadedAt, UpdatedAt: uploadedAt, FileID: "file-1",
 	}, object)
 	assert.Equal(t, []byte("png bytes"), files.contents["file-1"])
 	assert.Equal(t, "file-1", metadata.objects["avatars/alice/me.png"].FileID)
@@ -30,7 +31,7 @@ func TestUploadStoresContentsThenTheirDescription(t *testing.T) {
 func TestUploadDefaultsToBinaryContent(t *testing.T) {
 	service, _, _ := newService()
 
-	object, _, err := service.Upload(t.Context(), alice, "avatars", "notes", "", strings.NewReader("x"), false)
+	object, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "notes"}, ContentType: "", Content: strings.NewReader("x"), Replace: false})
 
 	require.NoError(t, err)
 	assert.Equal(t, "application/octet-stream", object.ContentType)
@@ -38,10 +39,10 @@ func TestUploadDefaultsToBinaryContent(t *testing.T) {
 
 func TestReplacingAnObjectRemovesTheOldContents(t *testing.T) {
 	service, _, files := newService()
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "image/png", strings.NewReader("old"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "image/png", Content: strings.NewReader("old"), Replace: false})
 	require.NoError(t, err)
 
-	_, created, err := service.Upload(t.Context(), alice, "avatars", "me.png", "image/png", strings.NewReader("new"), true)
+	_, created, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "image/png", Content: strings.NewReader("new"), Replace: true})
 
 	require.NoError(t, err)
 	assert.False(t, created)
@@ -59,7 +60,6 @@ func TestARefusedUploadLeavesNoContents(t *testing.T) {
 		expectedError error
 	}{
 		{name: "policy refuses", refusal: objects.ErrPermissionDenied, bucket: "avatars", refusedFileID: "file-1", expectedError: objects.ErrPermissionDenied},
-		{name: "unknown bucket", bucket: "missing", refusedFileID: "file-1", expectedError: objects.ErrBucketNotFound},
 		{name: "existing object without replace", bucket: "avatars", existing: true, refusedFileID: "file-2", expectedError: objects.ErrAlreadyExists},
 	}
 
@@ -67,12 +67,12 @@ func TestARefusedUploadLeavesNoContents(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			service, metadata, files := newService()
 			if test.existing {
-				_, _, err := service.Upload(t.Context(), alice, test.bucket, "me.png", "", strings.NewReader("first"), false)
+				_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: test.bucket, Name: "me.png"}, ContentType: "", Content: strings.NewReader("first"), Replace: false})
 				require.NoError(t, err)
 			}
 			metadata.refusal = test.refusal
 
-			_, _, err := service.Upload(t.Context(), alice, test.bucket, "me.png", "", strings.NewReader("second"), false)
+			_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: test.bucket, Name: "me.png"}, ContentType: "", Content: strings.NewReader("second"), Replace: false})
 
 			require.ErrorIs(t, err, test.expectedError)
 			assert.NotContains(t, files.contents, test.refusedFileID)
@@ -98,7 +98,7 @@ func TestUploadChecksTheLocationBeforeStoringAnything(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			service, metadata, files := newService()
 
-			_, _, err := service.Upload(t.Context(), alice, test.bucket, test.object, "", strings.NewReader("x"), false)
+			_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: test.bucket, Name: test.object}, ContentType: "", Content: strings.NewReader("x"), Replace: false})
 
 			require.ErrorIs(t, err, objects.ErrInvalidInput)
 			assert.Empty(t, files.contents)
@@ -110,7 +110,7 @@ func TestUploadChecksTheLocationBeforeStoringAnything(t *testing.T) {
 func TestUploadRejectsAMalformedContentType(t *testing.T) {
 	service, _, files := newService()
 
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "image/png; =broken", strings.NewReader("x"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "image/png; =broken", Content: strings.NewReader("x"), Replace: false})
 
 	require.ErrorIs(t, err, objects.ErrInvalidInput)
 	assert.Empty(t, files.contents)
@@ -120,7 +120,7 @@ func TestAFailedWriteRecordsNothing(t *testing.T) {
 	service, metadata, _ := newService()
 	failing := io.MultiReader(strings.NewReader("part"), errorReader{errors.New("connection reset")})
 
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "", failing, false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "", Content: failing, Replace: false})
 
 	require.Error(t, err)
 	assert.Zero(t, metadata.calls)
@@ -132,10 +132,10 @@ func (reader errorReader) Read([]byte) (int, error) { return 0, reader.err }
 
 func TestDownloadOpensTheContents(t *testing.T) {
 	service, _, _ := newService()
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "image/png", strings.NewReader("png bytes"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "image/png", Content: strings.NewReader("png bytes"), Replace: false})
 	require.NoError(t, err)
 
-	object, file, err := service.Download(t.Context(), alice, "avatars", "me.png")
+	object, file, err := service.Download(t.Context(), alice, objects.Location{Bucket: "avatars", Name: "me.png"})
 
 	require.NoError(t, err)
 	content, err := io.ReadAll(file)
@@ -146,21 +146,21 @@ func TestDownloadOpensTheContents(t *testing.T) {
 
 func TestDownloadReportsContentsDeletedInTheMeantimeAsNotFound(t *testing.T) {
 	service, _, files := newService()
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "", strings.NewReader("x"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "", Content: strings.NewReader("x"), Replace: false})
 	require.NoError(t, err)
 	delete(files.contents, "file-1")
 
-	_, _, err = service.Download(t.Context(), alice, "avatars", "me.png")
+	_, _, err = service.Download(t.Context(), alice, objects.Location{Bucket: "avatars", Name: "me.png"})
 
 	require.ErrorIs(t, err, objects.ErrNotFound)
 }
 
 func TestDeleteRemovesTheContentsAfterTheDescription(t *testing.T) {
 	service, metadata, files := newService()
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "", strings.NewReader("x"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "", Content: strings.NewReader("x"), Replace: false})
 	require.NoError(t, err)
 
-	_, err = service.Delete(t.Context(), alice, "avatars", "me.png")
+	_, err = service.Delete(t.Context(), alice, objects.Location{Bucket: "avatars", Name: "me.png"})
 
 	require.NoError(t, err)
 	assert.Empty(t, metadata.objects)
@@ -169,11 +169,11 @@ func TestDeleteRemovesTheContentsAfterTheDescription(t *testing.T) {
 
 func TestARefusedDeleteKeepsTheContents(t *testing.T) {
 	service, metadata, files := newService()
-	_, _, err := service.Upload(t.Context(), alice, "avatars", "me.png", "", strings.NewReader("x"), false)
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "avatars", Name: "me.png"}, ContentType: "", Content: strings.NewReader("x"), Replace: false})
 	require.NoError(t, err)
 	metadata.refusal = objects.ErrPermissionDenied
 
-	_, err = service.Delete(t.Context(), alice, "avatars", "me.png")
+	_, err = service.Delete(t.Context(), alice, objects.Location{Bucket: "avatars", Name: "me.png"})
 
 	require.ErrorIs(t, err, objects.ErrPermissionDenied)
 	assert.Empty(t, files.removed)
@@ -199,4 +199,13 @@ func TestListChecksThePage(t *testing.T) {
 			assert.Zero(t, metadata.calls)
 		})
 	}
+}
+
+func TestAnUploadToAnUnknownBucketWritesNothing(t *testing.T) {
+	service, _, files := newService()
+
+	_, _, err := service.Upload(t.Context(), alice, objects.UploadRequest{Location: objects.Location{Bucket: "missing", Name: "me.png"}, Content: strings.NewReader("x")})
+
+	require.ErrorIs(t, err, objects.ErrBucketNotFound)
+	assert.Empty(t, files.contents)
 }

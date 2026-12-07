@@ -58,6 +58,7 @@ func TestUploadAnswersWithTheStoredObject(t *testing.T) {
 
 	assert.Equal(t, http.StatusCreated, recorder.Code)
 	assert.JSONEq(t, `{"bucket":"avatars","name":"alice/me.txt","size":5,"content_type":"text/plain; charset=utf-8",
+		"cache_control":"max-age=3600","user_metadata":{},
 		"created_at":"2026-12-04T10:00:00Z","updated_at":"2026-12-04T10:00:00Z"}`, recorder.Body.String())
 }
 
@@ -161,7 +162,7 @@ func TestPublicDownloadsMayBeCached(t *testing.T) {
 
 	recorder := server.send(t, http.MethodGet, "/public/logos/logo.txt", nil, nil)
 
-	assert.Equal(t, "public, max-age=3600", recorder.Header().Get("Cache-Control"))
+	assert.Equal(t, "max-age=3600", recorder.Header().Get("Cache-Control"))
 }
 
 func TestRequestsNeedAnIdentityFromTheGateway(t *testing.T) {
@@ -240,7 +241,8 @@ func TestCreateBucketReadsItsDescription(t *testing.T) {
 		map[string]string{objects.RoleHeader: "service_role"})
 
 	assert.Equal(t, http.StatusCreated, recorder.Code)
-	assert.JSONEq(t, `{"id":"photos","public":true,"created_at":"2026-12-04T10:00:00Z"}`, recorder.Body.String())
+	assert.JSONEq(t, `{"id":"photos","public":true,"file_size_limit":null,"allowed_mime_types":null,
+		"created_at":"2026-12-04T10:00:00Z","updated_at":"2026-12-04T10:00:00Z"}`, recorder.Body.String())
 }
 
 func TestCreateBucketRejectsUnknownFields(t *testing.T) {

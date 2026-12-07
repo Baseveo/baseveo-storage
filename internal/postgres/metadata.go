@@ -15,7 +15,10 @@ import (
 	"github.com/baseveo/baseveo-storage/internal/objects"
 )
 
-const objectColumns = "bucket_id, name, size, content_type, created_at, updated_at, file_id::text"
+const (
+	objectColumns = "bucket_id, name, size, content_type, cache_control, user_metadata, created_at, updated_at, file_id::text"
+	bucketColumns = "id, public, file_size_limit, allowed_mime_types, created_at, updated_at"
+)
 
 // Metadata stores buckets and object descriptions in Postgres.
 type Metadata struct {
@@ -33,9 +36,9 @@ func (metadata *Metadata) CreateBucket(ctx context.Context, caller objects.Calle
 	var created objects.Bucket
 	err := metadata.asCaller(ctx, caller, func(transaction pgx.Tx) error {
 		return transaction.QueryRow(ctx,
-			"INSERT INTO storage.buckets (id, public) VALUES ($1, $2) RETURNING id, public, created_at",
-			bucket.ID, bucket.Public,
-		).Scan(&created.ID, &created.Public, &created.CreatedAt)
+			"INSERT INTO storage.buckets (id, public, file_size_limit, allowed_mime_types) VALUES ($1, $2, $3, $4) RETURNING "+bucketColumns,
+			bucket.ID, bucket.Public, bucket.FileSizeLimit, bucket.AllowedMimeTypes,
+		).Scan(bucketTargets(&created)...)
 	})
 	return created, translate(err, objects.ErrAlreadyExists)
 }
@@ -44,13 +47,13 @@ func (metadata *Metadata) CreateBucket(ctx context.Context, caller objects.Calle
 func (metadata *Metadata) ListBuckets(ctx context.Context, caller objects.Caller) ([]objects.Bucket, error) {
 	var buckets []objects.Bucket
 	err := metadata.asCaller(ctx, caller, func(transaction pgx.Tx) error {
-		rows, err := transaction.Query(ctx, "SELECT id, public, created_at FROM storage.buckets ORDER BY id")
+		rows, err := transaction.Query(ctx, "SELECT "+bucketColumns+" FROM storage.buckets ORDER BY id")
 		if err != nil {
 			return err
 		}
 		buckets, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (objects.Bucket, error) {
 			var bucket objects.Bucket
-			err := row.Scan(&bucket.ID, &bucket.Public, &bucket.CreatedAt)
+			err := row.Scan(bucketTargets(&bucket)...)
 			return bucket, err
 		})
 		return err
@@ -74,14 +77,16 @@ func (metadata *Metadata) DeleteBucket(ctx context.Context, caller objects.Calle
 // old.file_id (Postgres 18) gives the contents the update replaced, NULL for an insert.
 func (metadata *Metadata) PutObject(ctx context.Context, caller objects.Caller, object objects.Object, replace bool) (objects.Object, string, error) {
 	statement := `
-		INSERT INTO storage.objects (bucket_id, name, file_id, size, content_type)
-		VALUES ($1, $2, $3, $4, $5)`
+		INSERT INTO storage.objects (bucket_id, name, file_id, size, content_type, cache_control, user_metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, coalesce(nullif($7, ''), '{}')::jsonb)`
 	if replace {
 		statement += `
 		ON CONFLICT (bucket_id, name) DO UPDATE SET
 			file_id = excluded.file_id,
 			size = excluded.size,
 			content_type = excluded.content_type,
+			cache_control = excluded.cache_control,
+			user_metadata = excluded.user_metadata,
 			updated_at = now()`
 	}
 	statement += " RETURNING " + objectColumns + ", coalesce(old.file_id::text, '')"
@@ -92,7 +97,7 @@ func (metadata *Metadata) PutObject(ctx context.Context, caller objects.Caller, 
 	)
 	err := metadata.asCaller(ctx, caller, func(transaction pgx.Tx) error {
 		return transaction.QueryRow(ctx, statement,
-			object.Bucket, object.Name, object.FileID, object.Size, object.ContentType,
+			object.Bucket, object.Name, object.FileID, object.Size, object.ContentType, object.CacheControl, string(object.UserMetadata),
 		).Scan(append(objectTargets(&stored), &replacedFileID)...)
 	})
 	var postgresError *pgconn.PgError
@@ -176,7 +181,11 @@ func (metadata *Metadata) asCaller(ctx context.Context, caller objects.Caller, w
 }
 
 func objectTargets(object *objects.Object) []any {
-	return []any{&object.Bucket, &object.Name, &object.Size, &object.ContentType, &object.CreatedAt, &object.UpdatedAt, &object.FileID}
+	return []any{&object.Bucket, &object.Name, &object.Size, &object.ContentType, &object.CacheControl, &object.UserMetadata, &object.CreatedAt, &object.UpdatedAt, &object.FileID}
+}
+
+func bucketTargets(bucket *objects.Bucket) []any {
+	return []any{&bucket.ID, &bucket.Public, &bucket.FileSizeLimit, &bucket.AllowedMimeTypes, &bucket.CreatedAt, &bucket.UpdatedAt}
 }
 
 const (

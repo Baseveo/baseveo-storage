@@ -136,7 +136,7 @@ func TestBucketBodyErrorsPointAtTheMistake(t *testing.T) {
 		{
 			name: "unknown field", body: `{"id":"photos","owner":"x"}`,
 			expected: detailedError{
-				Error: "invalid_input", Reason: "unknown_field", Parameter: "owner", Message: `unknown field "owner"`, Expected: []string{"id", "public"},
+				Error: "invalid_input", Reason: "unknown_field", Parameter: "owner", Message: `unknown field "owner"`, Expected: []string{"id", "public", "file_size_limit", "allowed_mime_types"},
 			},
 		},
 		{
@@ -159,13 +159,13 @@ func TestBucketBodyErrorsPointAtTheMistake(t *testing.T) {
 
 func TestBucketBodiesOverTheLimitAreNamed(t *testing.T) {
 	server := newTestServer()
-	body := `{"id":"` + strings.Repeat("a", 64<<10) + `"}`
+	body := `{"id":"` + strings.Repeat("a", 1<<20) + `"}`
 
 	recorder := server.send(t, http.MethodPost, "/bucket", strings.NewReader(body), serviceHeaders)
 
 	assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code)
 	assert.Equal(t, detailedError{
-		Error: "invalid_input", Reason: "body_too_large", Parameter: "body", Message: "request body must not exceed 64 KiB",
+		Error: "invalid_input", Reason: "body_too_large", Parameter: "body", Message: "request body must not exceed 1 MiB",
 	}, decodeError(t, recorder))
 }
 
@@ -221,7 +221,7 @@ func TestConflictsSayHowToResolveThem(t *testing.T) {
 		},
 		{
 			name: "bucket not empty", method: http.MethodDelete, target: "/bucket/avatars",
-			expected: detailedError{Error: "bucket_not_empty", Message: `bucket "avatars" still has objects: delete them first`},
+			expected: detailedError{Error: "bucket_not_empty", Message: `bucket "avatars" still has objects: empty it first`},
 		},
 	}
 

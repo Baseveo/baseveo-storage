@@ -8,6 +8,8 @@ type InputError struct {
 	// or a body field.
 	Parameter string
 	Message   string
+	// Expected lists the values that would have been accepted, when there are few.
+	Expected []string
 }
 
 func (inputError *InputError) Error() string {
@@ -24,6 +26,13 @@ const (
 	ReasonInvalidObjectName  = "invalid_object_name"
 	ReasonInvalidContentType = "invalid_content_type"
 	ReasonOutOfRange         = "out_of_range"
+	// ReasonContentTypeNotAllowed is a file type the bucket does not accept.
+	ReasonContentTypeNotAllowed = "content_type_not_allowed"
+	ReasonInvalidMimeType       = "invalid_mime_type"
+	ReasonInvalidMetadata       = "invalid_metadata"
+	ReasonMetadataTooLarge      = "metadata_too_large"
+	ReasonInvalidCacheControl   = "invalid_cache_control"
+	ReasonInvalidDuration       = "invalid_duration"
 )
 
 // DatabaseError is a refusal from Postgres, with the diagnostics it gave. It unwraps to Kind,

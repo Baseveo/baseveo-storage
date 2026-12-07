@@ -5,6 +5,7 @@ package objects
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -19,6 +20,9 @@ var (
 	ErrPermissionDenied = errors.New("permission denied")
 	ErrInvalidInput     = errors.New("invalid input")
 	ErrFileTooLarge     = errors.New("file too large")
+	// ErrInvalidSignature reports a signed URL or upload token that is forged, expired, used or
+	// made for another file.
+	ErrInvalidSignature = errors.New("invalid signature")
 )
 
 // Roles a request can run as. The gateway sets the role; anything else is refused.
@@ -39,22 +43,64 @@ type Caller struct {
 
 // Bucket groups objects. Objects of a public bucket can be read by anyone with their URL.
 type Bucket struct {
-	ID        string    `json:"id"`
-	Public    bool      `json:"public"`
-	CreatedAt time.Time `json:"created_at"`
+	ID     string `json:"id"`
+	Public bool   `json:"public"`
+	// FileSizeLimit is the largest file the bucket accepts, in bytes, or nil for the service's
+	// own limit.
+	FileSizeLimit *int64 `json:"file_size_limit"`
+	// AllowedMimeTypes lists the media types the bucket accepts, such as image/png or image/*,
+	// or is nil to accept any.
+	AllowedMimeTypes []string  `json:"allowed_mime_types"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// BucketUpdate holds the bucket settings to change; a nil field stays as it is.
+type BucketUpdate struct {
+	Public *bool
+	// FileSizeLimit and AllowedMimeTypes are set when Set is true, nil then removing the limit.
+	FileSizeLimit    Optional[int64]
+	AllowedMimeTypes Optional[[]string]
+}
+
+// Optional is a value a request may set to a value, set to null, or leave out.
+type Optional[T any] struct {
+	Set bool
+	// Value is nil when set to null.
+	Value *T
 }
 
 // Object describes a stored file.
 type Object struct {
-	Bucket      string    `json:"bucket"`
-	Name        string    `json:"name"`
-	Size        int64     `json:"size"`
-	ContentType string    `json:"content_type"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	Bucket      string `json:"bucket"`
+	Name        string `json:"name"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"content_type"`
+	// CacheControl is served with the file from public buckets.
+	CacheControl string `json:"cache_control"`
+	// UserMetadata is the JSON object the uploader attached to the file.
+	UserMetadata json.RawMessage `json:"user_metadata"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
 	// FileID names the contents in the Files store. It changes on every upload, so a
-	// replaced file can be removed once the new metadata is committed.
+	// replaced file can be removed once the new metadata is committed, and it is the ETag.
 	FileID string `json:"-"`
+}
+
+// Location names one object.
+type Location struct {
+	Bucket string
+	Name   string
+}
+
+// UploadToken lets whoever holds it upload one file, once, with the identity of the caller
+// who asked for it. Only the hash of the token is kept.
+type UploadToken struct {
+	Hash      []byte
+	Location  Location
+	Upsert    bool
+	Caller    Caller
+	ExpiresAt time.Time
 }
 
 // ListOptions selects a page of objects.
@@ -80,6 +126,26 @@ type Metadata interface {
 	// DeleteObject removes the description and returns it, with the FileID to remove.
 	DeleteObject(ctx context.Context, caller Caller, bucket, name string) (Object, error)
 	ListObjects(ctx context.Context, caller Caller, bucket string, options ListOptions) ([]Object, error)
+
+	GetBucket(ctx context.Context, caller Caller, id string) (Bucket, error)
+	UpdateBucket(ctx context.Context, caller Caller, id string, update BucketUpdate) (Bucket, error)
+	// BucketLimits reads a bucket whoever asks: its limits apply to every caller.
+	BucketLimits(ctx context.Context, id string) (Bucket, error)
+	// MoveObject renames from to to, keeping the contents; ErrAlreadyExists if to is taken.
+	MoveObject(ctx context.Context, caller Caller, from, to Location) (Object, error)
+	// DeleteObjects removes the named objects the caller may delete and returns them.
+	DeleteObjects(ctx context.Context, caller Caller, bucket string, names []string) ([]Object, error)
+	// DeleteSomeObjects looks at the next limit objects of bucket the caller can see, by name
+	// after after, and deletes those the caller may delete. next is the name to continue
+	// after, or "" once the bucket has been gone through.
+	DeleteSomeObjects(ctx context.Context, caller Caller, bucket, after string, limit int) (deleted []Object, next string, err error)
+	// GetSignedObject finds the object whose contents are fileID, whoever asks: a valid
+	// signature is the permission.
+	GetSignedObject(ctx context.Context, location Location, fileID string) (Object, error)
+	SaveUploadToken(ctx context.Context, token UploadToken) error
+	// UseUploadToken deletes the token with hash and returns it; ErrInvalidSignature if there is
+	// none or it expired before now.
+	UseUploadToken(ctx context.Context, hash []byte, now time.Time) (UploadToken, error)
 }
 
 // Files keeps file contents under opaque identifiers.
@@ -89,4 +155,17 @@ type Files interface {
 	Write(fileID string, content io.Reader) (int64, error)
 	Open(fileID string) (io.ReadSeekCloser, error)
 	Remove(fileID string) error
+}
+
+// FileTooLargeError reports a file over Limit bytes. It unwraps to ErrFileTooLarge.
+type FileTooLargeError struct {
+	Limit int64
+}
+
+func (tooLarge *FileTooLargeError) Error() string {
+	return "file too large"
+}
+
+func (tooLarge *FileTooLargeError) Unwrap() error {
+	return ErrFileTooLarge
 }

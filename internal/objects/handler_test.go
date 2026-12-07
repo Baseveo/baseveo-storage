@@ -18,15 +18,14 @@ const maxFileSize = 16
 var aliceHeaders = map[string]string{objects.RoleHeader: "authenticated", objects.UserIDHeader: "alice-id"}
 
 type testServer struct {
-	router   *http.ServeMux
+	router   http.Handler
 	metadata *memoryMetadata
 	files    *memoryFiles
 }
 
 func newTestServer() testServer {
 	service, metadata, files := newService()
-	router := http.NewServeMux()
-	objects.NewHandler(service, maxFileSize, discarded).Register(router)
+	router := objects.NewHandler(service, maxFileSize, discarded).Routes()
 	return testServer{router: router, metadata: metadata, files: files}
 }
 

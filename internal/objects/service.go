@@ -30,6 +30,11 @@ func NewService(metadata Metadata, files Files, newFileID func() string, logger 
 // may, which by default means the service role.
 func (service *Service) CreateBucket(ctx context.Context, caller Caller, bucket Bucket) (Bucket, error) {
 	if err := CheckBucketID(bucket.ID); err != nil {
+		var inputError *InputError
+		if errors.As(err, &inputError) {
+			// Here the ID comes from the "id" field of the body, not from the path.
+			inputError.Parameter = "id"
+		}
 		return Bucket{}, err
 	}
 	return service.metadata.CreateBucket(ctx, caller, bucket)
@@ -126,10 +131,10 @@ func (service *Service) List(ctx context.Context, caller Caller, bucket string, 
 		return nil, err
 	}
 	if options.Limit <= 0 || options.Limit > maximumListLimit {
-		return nil, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, maximumListLimit)
+		return nil, &InputError{Reason: ReasonOutOfRange, Parameter: "limit", Message: fmt.Sprintf("limit must be between 1 and %d", maximumListLimit)}
 	}
 	if options.Offset < 0 {
-		return nil, fmt.Errorf("%w: offset must not be negative", ErrInvalidInput)
+		return nil, &InputError{Reason: ReasonOutOfRange, Parameter: "offset", Message: "offset must not be negative"}
 	}
 	return service.metadata.ListObjects(ctx, caller, bucket, options)
 }

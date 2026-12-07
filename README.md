@@ -25,7 +25,19 @@ Les téléchargements portent `X-Content-Type-Options: nosniff` et `Content-Secu
 
 ### Erreurs
 
-`{"error", "message"}` avec : `missing_identity` (401), `invalid_input` (400), `not_found` (404, fichier absent ou invisible pour l'appelant), `bucket_not_found` (404), `already_exists` (409, envoyer `X-Upsert: true` pour remplacer), `bucket_not_empty` (409), `permission_denied` (403), `file_too_large` (413).
+Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatifs qui n'apparaissent que s'ils ont une valeur : `reason` (cas précis), `parameter` (segment du chemin, paramètre d'URL, en-tête ou champ du corps en cause, ou `body`), `position` (caractère du corps JSON où la lecture a échoué, à partir de 1), `expected` (valeurs acceptées) et, pour un refus de Postgres, `code` (SQLSTATE), `hint`, `table`, `column` et `constraint`. Le `detail` de Postgres n'est pas renvoyé : il cite des valeurs de lignes que la RLS peut cacher.
+
+| `error` | Statut | `reason` |
+| --- | --- | --- |
+| `missing_identity` | 401 | |
+| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation` ; `body_too_large` (413) |
+| `permission_denied` | 403 | `insufficient_privilege` (droit ou politique RLS) |
+| `not_found` | 404 | aucune (fichier absent ou invisible pour l'appelant), `unknown_route` |
+| `bucket_not_found` | 404 | |
+| `method_not_allowed` | 405 | `expected` et l'en-tête `Allow` donnent les méthodes acceptées |
+| `already_exists` | 409 | `bucket_exists`, `object_exists` (envoyer `X-Upsert: true` pour remplacer) |
+| `bucket_not_empty` | 409 | |
+| `file_too_large` | 413 | |
 
 ## Donner accès aux fichiers
 

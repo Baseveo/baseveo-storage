@@ -111,7 +111,11 @@ func TestWritesOutsideThePoliciesAreRefused(t *testing.T) {
 
 			_, _, err := metadata.PutObject(t.Context(), test.caller, object(test.bucket, "x.txt", "10000000-0000-4000-8000-000000000002"), false)
 
-			assert.ErrorIs(t, err, objects.ErrPermissionDenied)
+			var refusal *objects.DatabaseError
+			require.ErrorAs(t, err, &refusal)
+			require.ErrorIs(t, err, objects.ErrPermissionDenied)
+			assert.Equal(t, "42501", refusal.Code)
+			assert.NotEmpty(t, refusal.Message)
 		})
 	}
 }

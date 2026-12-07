@@ -1,12 +1,17 @@
 package objects
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 // Identity headers set by the gateway, which removes any value a client sends.
@@ -36,8 +41,10 @@ func NewHandler(service *Service, maxFileSize int64, logger *slog.Logger) *Handl
 	return &Handler{service: service, maxFileSize: maxFileSize, logger: logger}
 }
 
-// Register mounts the routes. They have no /storage/v1 prefix: the gateway strips it.
-func (handler *Handler) Register(router *http.ServeMux) {
+// Routes returns the API. Its routes have no /storage/v1 prefix: the gateway strips it.
+// Requests no route serves get a JSON error like every other error of the API.
+func (handler *Handler) Routes() http.Handler {
+	router := http.NewServeMux()
 	router.HandleFunc("POST /bucket", handler.withCaller(handler.createBucket))
 	router.HandleFunc("GET /bucket", handler.withCaller(handler.listBuckets))
 	router.HandleFunc("DELETE /bucket/{bucket}", handler.withCaller(handler.deleteBucket))
@@ -47,6 +54,13 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /list/{bucket}", handler.withCaller(handler.list))
 	// No identity needed: the gateway lets these through without an API key.
 	router.HandleFunc("GET /public/{bucket}/{name...}", handler.downloadPublic)
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if _, pattern := router.Handler(request); pattern != "" {
+			router.ServeHTTP(writer, request)
+			return
+		}
+		writeUnmatched(writer, request, router)
+	})
 }
 
 type callerHandler func(writer http.ResponseWriter, request *http.Request, caller Caller)
@@ -55,7 +69,7 @@ func (handler *Handler) withCaller(next callerHandler) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		caller, identified := callerFrom(request)
 		if !identified {
-			writeError(writer, http.StatusUnauthorized, "missing_identity", "requests must come through the gateway")
+			writeError(writer, http.StatusUnauthorized, errorResponse{Error: "missing_identity", Message: "requests must come through the gateway"})
 			return
 		}
 		next(writer, request, caller)
@@ -83,13 +97,16 @@ type createBucketRequest struct {
 
 func (handler *Handler) createBucket(writer http.ResponseWriter, request *http.Request, caller Caller) {
 	var body createBucketRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maximumJSONBodyBytes))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid_input", `the body must be {"id": "...", "public": false}`)
+	if !decodeBody(writer, request, &body) {
 		return
 	}
 	bucket, err := handler.service.CreateBucket(request.Context(), caller, Bucket{ID: body.ID, Public: body.Public})
+	if errors.Is(err, ErrAlreadyExists) {
+		writeError(writer, http.StatusConflict, errorResponse{
+			Error: "already_exists", Reason: "bucket_exists", Message: fmt.Sprintf("bucket %q already exists", body.ID), Parameter: "id",
+		})
+		return
+	}
 	if err != nil {
 		handler.writeFailure(writer, request, err)
 		return
@@ -131,6 +148,14 @@ func (handler *Handler) upload(writer http.ResponseWriter, request *http.Request
 		http.MaxBytesReader(writer, request.Body, handler.maxFileSize),
 		request.Header.Get(UpsertHeader) == "true",
 	)
+	if errors.Is(err, ErrAlreadyExists) {
+		writeError(writer, http.StatusConflict, errorResponse{
+			Error: "already_exists", Reason: "object_exists", Parameter: UpsertHeader, Expected: []string{"true"},
+			Message: fmt.Sprintf("object %q already exists in bucket %q: send %s: true to replace it",
+				request.PathValue("name"), request.PathValue("bucket"), UpsertHeader),
+		})
+		return
+	}
 	if err != nil {
 		handler.writeFailure(writer, request, err)
 		return
@@ -193,7 +218,9 @@ func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, 
 		}
 		parsed, err := strconv.Atoi(value)
 		if err != nil {
-			writeError(writer, http.StatusBadRequest, "invalid_input", name+" must be an integer")
+			writeError(writer, http.StatusBadRequest, errorResponse{
+				Error: "invalid_input", Reason: "invalid_integer", Message: fmt.Sprintf("%s %q is not an integer", name, value), Parameter: name,
+			})
 			return
 		}
 		*target = parsed
@@ -210,36 +237,193 @@ func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, 
 	writeJSON(writer, http.StatusOK, objects)
 }
 
+// errorResponse is the error format of decision 0016: error and message always, the other
+// fields when they apply.
 type errorResponse struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
+	Error      string   `json:"error"`
+	Reason     string   `json:"reason,omitempty"`
+	Message    string   `json:"message"`
+	Code       string   `json:"code,omitempty"`
+	Hint       string   `json:"hint,omitempty"`
+	Table      string   `json:"table,omitempty"`
+	Column     string   `json:"column,omitempty"`
+	Constraint string   `json:"constraint,omitempty"`
+	Parameter  string   `json:"parameter,omitempty"`
+	Position   int      `json:"position,omitempty"`
+	Expected   []string `json:"expected,omitempty"`
+}
+
+// Names of Postgres conditions storage reports, by SQLSTATE.
+var conditionNames = map[string]string{
+	"42501": "insufficient_privilege",
+	"23514": "check_violation",
 }
 
 func (handler *Handler) writeFailure(writer http.ResponseWriter, request *http.Request, err error) {
+	bucket, name := request.PathValue("bucket"), request.PathValue("name")
 	var tooLarge *http.MaxBytesError
+	var inputError *InputError
+	var databaseError *DatabaseError
 	switch {
 	case errors.Is(err, ErrFileTooLarge), errors.As(err, &tooLarge):
-		writeError(writer, http.StatusRequestEntityTooLarge, "file_too_large", "the file is larger than "+strconv.FormatInt(handler.maxFileSize, 10)+" bytes")
-	case errors.Is(err, ErrInvalidInput):
-		writeError(writer, http.StatusBadRequest, "invalid_input", err.Error())
+		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
+			Error: "file_too_large", Message: "the file is larger than " + strconv.FormatInt(handler.maxFileSize, 10) + " bytes",
+		})
+	case errors.As(err, &inputError):
+		writeError(writer, http.StatusBadRequest, errorResponse{
+			Error: "invalid_input", Reason: inputError.Reason, Message: inputError.Message, Parameter: inputError.Parameter,
+		})
+	case errors.As(err, &databaseError):
+		status, code := http.StatusBadRequest, "invalid_input"
+		if errors.Is(err, ErrPermissionDenied) {
+			status, code = http.StatusForbidden, "permission_denied"
+		}
+		writeError(writer, status, errorResponse{
+			Error: code, Reason: conditionNames[databaseError.Code], Message: databaseError.Message, Code: databaseError.Code,
+			Hint: databaseError.Hint, Table: databaseError.Table, Column: databaseError.Column, Constraint: databaseError.Constraint,
+		})
 	case errors.Is(err, ErrNotFound):
-		writeError(writer, http.StatusNotFound, "not_found", ErrNotFound.Error())
+		writeError(writer, http.StatusNotFound, errorResponse{
+			Error: "not_found", Message: fmt.Sprintf("object %q not found in bucket %q", name, bucket),
+		})
 	case errors.Is(err, ErrBucketNotFound):
-		writeError(writer, http.StatusNotFound, "bucket_not_found", ErrBucketNotFound.Error())
+		writeError(writer, http.StatusNotFound, errorResponse{
+			Error: "bucket_not_found", Message: fmt.Sprintf("bucket %q not found", bucket), Parameter: "bucket",
+		})
 	case errors.Is(err, ErrBucketNotEmpty):
-		writeError(writer, http.StatusConflict, "bucket_not_empty", "delete the bucket's objects first")
-	case errors.Is(err, ErrAlreadyExists):
-		writeError(writer, http.StatusConflict, "already_exists", "already exists; send "+UpsertHeader+": true to replace an object")
+		writeError(writer, http.StatusConflict, errorResponse{
+			Error: "bucket_not_empty", Message: fmt.Sprintf("bucket %q still has objects: delete them first", bucket),
+		})
 	case errors.Is(err, ErrPermissionDenied):
-		writeError(writer, http.StatusForbidden, "permission_denied", err.Error())
+		writeError(writer, http.StatusForbidden, errorResponse{Error: "permission_denied", Message: err.Error()})
 	default:
 		handler.logger.ErrorContext(request.Context(), "request failed", "method", request.Method, "path", request.URL.Path, "error", err)
-		writeError(writer, http.StatusInternalServerError, "internal_error", "internal error")
+		writeError(writer, http.StatusInternalServerError, errorResponse{Error: "internal_error", Message: "internal error"})
 	}
 }
 
-func writeError(writer http.ResponseWriter, status int, code, message string) {
-	writeJSON(writer, status, errorResponse{Error: code, Message: message})
+// decodeBody reads a JSON body into target, or answers why it cannot.
+func decodeBody(writer http.ResponseWriter, request *http.Request, target any) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maximumJSONBodyBytes))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(writer, http.StatusRequestEntityTooLarge, errorResponse{
+			Error: "invalid_input", Reason: "body_too_large", Message: "request body must not exceed 64 KiB", Parameter: "body",
+		})
+		return false
+	}
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, errorResponse{Error: "invalid_input", Message: "request body could not be read"})
+		return false
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeError(writer, http.StatusBadRequest, bodyError(body, target, err))
+		return false
+	}
+	return true
+}
+
+func bodyError(body []byte, target any, err error) errorResponse {
+	invalidJSON := errorResponse{Error: "invalid_input", Reason: "invalid_json", Message: "request body must be a JSON object", Parameter: "body"}
+	var syntaxError *json.SyntaxError
+	var typeError *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntaxError):
+		if syntaxError.Offset > 0 && int(syntaxError.Offset) <= len(body) {
+			invalidJSON.Position = utf8.RuneCount(body[:syntaxError.Offset])
+		}
+		return invalidJSON
+	case errors.As(err, &typeError) && typeError.Field != "":
+		return errorResponse{
+			Error: "invalid_input", Reason: "invalid_field_type", Parameter: typeError.Field,
+			Message: fmt.Sprintf("field %q must be %s", typeError.Field, describeType(typeError.Type)),
+		}
+	}
+	// encoding/json has no typed error for an unknown field, only this stable message.
+	if quoted, found := strings.CutPrefix(err.Error(), "json: unknown field "); found {
+		name, unquoteErr := strconv.Unquote(quoted)
+		if unquoteErr == nil {
+			return errorResponse{
+				Error: "invalid_input", Reason: "unknown_field", Message: fmt.Sprintf("unknown field %q", name), Parameter: name, Expected: jsonFields(target),
+			}
+		}
+	}
+	// An empty body, an array or a string: not an object at all.
+	return invalidJSON
+}
+
+// jsonFields lists the JSON names of the fields of the struct target points to, in order.
+func jsonFields(target any) []string {
+	targetType := reflect.TypeOf(target)
+	for targetType.Kind() == reflect.Pointer {
+		targetType = targetType.Elem()
+	}
+	var names []string
+	for field := range targetType.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// describeType names a JSON type the way a client sees it.
+func describeType(goType reflect.Type) string {
+	switch goType.Kind() {
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.String:
+		return "a string"
+	default:
+		return "a " + goType.String()
+	}
+}
+
+// writeUnmatched lets the router decide between 404 and 405, and which methods to put in
+// Allow, then answers in JSON.
+func writeUnmatched(writer http.ResponseWriter, request *http.Request, router *http.ServeMux) {
+	outcome := &statusRecorder{header: http.Header{}}
+	router.ServeHTTP(outcome, request)
+	switch outcome.status {
+	case http.StatusNotFound:
+		writeError(writer, http.StatusNotFound, errorResponse{
+			Error: "not_found", Reason: "unknown_route", Message: "no route " + request.Method + " " + request.URL.Path,
+		})
+	case http.StatusMethodNotAllowed:
+		allow := outcome.header.Get("Allow")
+		writer.Header().Set("Allow", allow)
+		writeError(writer, http.StatusMethodNotAllowed, errorResponse{
+			Error: "method_not_allowed", Message: request.Method + " is not accepted on " + request.URL.Path, Expected: strings.Split(allow, ", "),
+		})
+	default:
+		// Redirects to the clean form of a path: nothing to translate.
+		router.ServeHTTP(writer, request)
+	}
+}
+
+// statusRecorder keeps the status and headers a handler writes, and drops its body.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (recorder *statusRecorder) Header() http.Header { return recorder.header }
+
+func (recorder *statusRecorder) WriteHeader(status int) { recorder.status = status }
+
+func (recorder *statusRecorder) Write(body []byte) (int, error) {
+	if recorder.status == 0 {
+		recorder.status = http.StatusOK
+	}
+	return len(body), nil
+}
+
+func writeError(writer http.ResponseWriter, status int, response errorResponse) {
+	writeJSON(writer, status, response)
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {

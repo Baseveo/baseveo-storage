@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -205,13 +204,27 @@ func translate(err error, conflict error) error {
 	}
 	switch postgresError.Code {
 	case insufficientPrivilege:
-		return fmt.Errorf("%w: %s", objects.ErrPermissionDenied, postgresError.Message)
+		return refusal(objects.ErrPermissionDenied, postgresError)
 	case uniqueViolation, foreignKeyViolation:
 		if conflict != nil {
 			return conflict
 		}
 	case checkViolation:
-		return fmt.Errorf("%w: %s", objects.ErrInvalidInput, postgresError.Message)
+		return refusal(objects.ErrInvalidInput, postgresError)
 	}
 	return err
+}
+
+// refusal keeps what Postgres said about the refusal, for the client to see (decision 0016).
+// Detail is left out: it quotes row values, which row level security may hide from the caller.
+func refusal(kind error, postgresError *pgconn.PgError) error {
+	return &objects.DatabaseError{
+		Kind:       kind,
+		Code:       postgresError.Code,
+		Message:    postgresError.Message,
+		Hint:       postgresError.Hint,
+		Table:      postgresError.TableName,
+		Column:     postgresError.ColumnName,
+		Constraint: postgresError.ConstraintName,
+	}
 }

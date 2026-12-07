@@ -71,9 +71,7 @@ func run() error {
 	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("storage"))
-	api := http.NewServeMux()
-	objects.NewHandler(service, settings.MaxFileSize, logger).Register(api)
-	router.Handle("/", guard.Wrap(api))
+	router.Handle("/", guard.Wrap(objects.NewHandler(service, settings.MaxFileSize, logger).Routes()))
 
 	address := ":" + settings.Port
 	server := &http.Server{

@@ -2,7 +2,7 @@
 
 File storage in buckets. The content is on disk; the metadata is in Postgres, where privileges and row level security (RLS) policies decide who reads, writes or deletes each file.
 
-Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`. Design choices: `baseveo-docs/decisions/0006-storage.md` and `0019-complete-storage.md`.
+Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
 ## API
 
@@ -58,7 +58,7 @@ A token that is wrong, expired, already used or made for another file answers 40
 
 ### Errors
 
-Format of decision 0016: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (path segment, URL parameter, header or body field involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and, for a refusal from Postgres, `code` (SQLSTATE), `hint`, `table`, `column` and `constraint`. Postgres's `detail` is not returned: it quotes row values that RLS may hide.
+Error format: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (path segment, URL parameter, header or body field involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and, for a refusal from Postgres, `code` (SQLSTATE), `hint`, `table`, `column` and `constraint`. Postgres's `detail` is not returned: it quotes row values that RLS may hide.
 
 | `error` | Status | `reason` |
 | --- | --- | --- |
@@ -149,4 +149,4 @@ docker stop baseveo-storage-test-db
 
 ## License
 
-Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see [CONTRIBUTING.md](https://github.com/Baseveo/.github/blob/main/CONTRIBUTING.md).

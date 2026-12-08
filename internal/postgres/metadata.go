@@ -177,7 +177,7 @@ func (metadata *Metadata) ListObjects(ctx context.Context, caller objects.Caller
 // asCaller runs work in its own transaction, as the caller's role and with the caller's
 // identity visible to policies through baseveo.user_id() and baseveo.role().
 func (metadata *Metadata) asCaller(ctx context.Context, caller objects.Caller, work func(pgx.Tx) error) error {
-	return callerrole.Run(ctx, metadata.pool, callerrole.Caller{Role: caller.Role, UserID: caller.UserID, UserMetadata: caller.UserMetadata, AppMetadata: caller.AppMetadata}, metadata.statementTimeout, work)
+	return callerrole.Run(ctx, metadata.pool, callerrole.Caller(caller), metadata.statementTimeout, work)
 }
 
 func objectTargets(object *objects.Object) []any {

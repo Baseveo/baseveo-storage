@@ -39,6 +39,8 @@ type Caller struct {
 	// UserMetadata and AppMetadata are the JSON objects of the caller's token, empty without one.
 	UserMetadata string
 	AppMetadata  string
+	// Claims are every claim of the caller's token as a JSON object, empty without one.
+	Claims string
 }
 
 // Bucket groups objects. Objects of a public bucket can be read by anyone with their URL.

@@ -20,6 +20,8 @@ const (
 	UserIDHeader       = "X-Baseveo-User-Id"
 	UserMetadataHeader = "X-Baseveo-User-Metadata"
 	AppMetadataHeader  = "X-Baseveo-App-Metadata"
+	// ClaimsHeader carries every claim of the caller's token, for baseveo.jwt() (decision 0023).
+	ClaimsHeader = "X-Baseveo-Claims"
 	// UpsertHeader set to "true" lets an upload replace an existing object.
 	UpsertHeader = "X-Upsert"
 )
@@ -95,6 +97,7 @@ func callerFrom(request *http.Request) (Caller, bool) {
 		UserID:       request.Header.Get(UserIDHeader),
 		UserMetadata: request.Header.Get(UserMetadataHeader),
 		AppMetadata:  request.Header.Get(AppMetadataHeader),
+		Claims:       request.Header.Get(ClaimsHeader),
 	}
 	switch caller.Role {
 	case RoleAnonymous, RoleService:

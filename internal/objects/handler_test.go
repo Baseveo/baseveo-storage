@@ -234,6 +234,16 @@ func TestTheCallersMetadataReachesTheDatabase(t *testing.T) {
 	}, server.metadata.lastCaller)
 }
 
+func TestTheCallersClaimsReachTheDatabase(t *testing.T) {
+	server := newTestServer()
+
+	server.send(t, http.MethodGet, "/bucket", nil, map[string]string{
+		objects.RoleHeader: "authenticated", objects.UserIDHeader: "alice-id", objects.ClaimsHeader: `{"aal":"aal2"}`,
+	})
+
+	assert.Equal(t, objects.Caller{Role: "authenticated", UserID: "alice-id", Claims: `{"aal":"aal2"}`}, server.metadata.lastCaller)
+}
+
 func TestCreateBucketReadsItsDescription(t *testing.T) {
 	server := newTestServer()
 

@@ -131,8 +131,8 @@ func TestAnUploadTokenServesOnceBeforeItExpires(t *testing.T) {
 	now := time.Now().Truncate(time.Microsecond)
 	signer := objects.Caller{Role: objects.RoleAuthenticated, UserID: aliceID, UserMetadata: `{"name":"Alice"}`, AppMetadata: `{}`}
 	token := objects.UploadToken{Hash: []byte("hash"), Location: objects.Location{Bucket: "avatars", Name: "me.png"}, Upsert: true, Caller: signer, ExpiresAt: now.Add(time.Hour)}
-	require.NoError(t, metadata.SaveUploadToken(t.Context(), token))
-	require.NoError(t, metadata.SaveUploadToken(t.Context(), objects.UploadToken{Hash: []byte("old"), Location: token.Location, Caller: signer, ExpiresAt: now}))
+	require.NoError(t, metadata.SaveUploadToken(t.Context(), token, now))
+	require.NoError(t, metadata.SaveUploadToken(t.Context(), objects.UploadToken{Hash: []byte("old"), Location: token.Location, Caller: signer, ExpiresAt: now}, now))
 
 	used, err := metadata.UseUploadToken(t.Context(), []byte("hash"), now)
 	_, againErr := metadata.UseUploadToken(t.Context(), []byte("hash"), now)
@@ -143,6 +143,25 @@ func TestAnUploadTokenServesOnceBeforeItExpires(t *testing.T) {
 	assert.True(t, used.Upsert)
 	require.ErrorIs(t, againErr, objects.ErrInvalidSignature)
 	require.ErrorIs(t, expiredErr, objects.ErrInvalidSignature)
+}
+
+func TestSavingAnUploadTokenDeletesExpiredOnes(t *testing.T) {
+	pool, metadata := setUp(t)
+	now := time.Now().Truncate(time.Microsecond)
+	signer := objects.Caller{Role: objects.RoleAuthenticated, UserID: aliceID, UserMetadata: `{}`, AppMetadata: `{}`}
+	location := objects.Location{Bucket: "avatars", Name: "me.png"}
+	for hash, expiresAt := range map[string]time.Time{"expired": now, "valid": now.Add(time.Second)} {
+		token := objects.UploadToken{Hash: []byte(hash), Location: location, Caller: signer, ExpiresAt: expiresAt}
+		require.NoError(t, metadata.SaveUploadToken(t.Context(), token, now.Add(-time.Hour)))
+	}
+
+	err := metadata.SaveUploadToken(t.Context(), objects.UploadToken{Hash: []byte("new"), Location: location, Caller: signer, ExpiresAt: now.Add(time.Hour)}, now)
+
+	require.NoError(t, err)
+	var hashes []string
+	require.NoError(t, pool.QueryRow(t.Context(),
+		"SELECT array_agg(convert_from(token_hash, 'UTF8') ORDER BY token_hash) FROM storage.upload_tokens").Scan(&hashes))
+	assert.Equal(t, []string{"new", "valid"}, hashes)
 }
 
 func TestUploadTokensAreHiddenFromTheAPIRoles(t *testing.T) {

@@ -144,7 +144,9 @@ type Metadata interface {
 	// GetSignedObject finds the object whose contents are fileID, whoever asks: a valid
 	// signature is the permission.
 	GetSignedObject(ctx context.Context, location Location, fileID string) (Object, error)
-	SaveUploadToken(ctx context.Context, token UploadToken) error
+	// SaveUploadToken keeps token until it is used, and deletes the tokens that expired before
+	// now, so unused ones do not pile up.
+	SaveUploadToken(ctx context.Context, token UploadToken, now time.Time) error
 	// UseUploadToken deletes the token with hash and returns it; ErrInvalidSignature if there is
 	// none or it expired before now.
 	UseUploadToken(ctx context.Context, hash []byte, now time.Time) (UploadToken, error)

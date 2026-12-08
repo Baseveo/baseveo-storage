@@ -240,9 +240,14 @@ func (metadata *memoryMetadata) GetSignedObject(_ context.Context, location obje
 	return object, nil
 }
 
-func (metadata *memoryMetadata) SaveUploadToken(_ context.Context, token objects.UploadToken) error {
+func (metadata *memoryMetadata) SaveUploadToken(_ context.Context, token objects.UploadToken, now time.Time) error {
 	if _, found := metadata.buckets[token.Location.Bucket]; !found {
 		return objects.ErrBucketNotFound
+	}
+	for hash, saved := range metadata.uploadTokens {
+		if !now.Before(saved.ExpiresAt) {
+			delete(metadata.uploadTokens, hash)
+		}
 	}
 	metadata.uploadTokens[string(token.Hash)] = token
 	return nil

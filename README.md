@@ -1,83 +1,83 @@
 # baseveo-storage
 
-Stockage de fichiers par buckets. Le contenu est sur disque ; les métadonnées sont dans Postgres, où les droits et les politiques de sécurité au niveau des lignes (RLS) décident qui lit, écrit ou supprime chaque fichier.
+File storage in buckets. The content is on disk; the metadata is in Postgres, where privileges and row level security (RLS) policies decide who reads, writes or deletes each file.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de conception : `baseveo-docs/decisions/0006-stockage.md` et `0019-stockage-complet.md`.
+Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`. Design choices: `baseveo-docs/decisions/0006-storage.md` and `0019-complete-storage.md`.
 
 ## API
 
-Le gateway publie le service sous `/storage/v1` et retire ce préfixe. Il fournit l'identité de l'appelant dans `X-Baseveo-Role` et `X-Baseveo-User-Id` ; sans elle, le service répond 401, sauf pour la lecture publique.
+The gateway publishes the service under `/storage/v1` and removes this prefix. It provides the caller's identity in `X-Baseveo-Role` and `X-Baseveo-User-Id`; without it, the service answers 401, except for public reads.
 
-| Méthode | Effet | Succès |
+| Method | Effect | Success |
 | --- | --- | --- |
-| `POST /bucket` | crée un bucket, corps `{"id": "avatars", "public": false, "file_size_limit": null, "allowed_mime_types": null}` | 201 |
-| `GET /bucket` | liste les buckets | 200 |
-| `GET /bucket/{bucket}` | lit un bucket | 200 |
-| `PUT /bucket/{bucket}` | change `public`, `file_size_limit` ou `allowed_mime_types` ; un champ absent reste, `null` retire la limite | 200 |
-| `DELETE /bucket/{bucket}` | supprime un bucket vide | 204 |
-| `POST /bucket/{bucket}/empty` | supprime les fichiers que l'appelant peut supprimer, par lots de 1000 | 200 et `{"deleted"}` |
-| `POST /object/{bucket}/{nom}` | envoie un fichier (corps brut, type dans `Content-Type`) ; `X-Upsert: true` pour remplacer ; `Cache-Control` et `X-Metadata` facultatifs | 201, 200 si remplacé |
-| `GET /object/{bucket}/{nom}` | télécharge un fichier (accepte `Range`, `If-None-Match`, `HEAD`, `?download`) | 200 |
-| `DELETE /object/{bucket}/{nom}` | supprime un fichier | 200 |
-| `DELETE /object/{bucket}` | supprime jusqu'à 1000 fichiers, corps `{"names": [...]}` ; rend ceux supprimés | 200 |
-| `GET /info/{bucket}/{nom}` | décrit un fichier sans le télécharger | 200 |
-| `GET /list/{bucket}?prefix=&limit=&offset=` | liste les fichiers par nom ; `limit` 100 par défaut, 1000 au plus | 200 |
-| `POST /move` | renomme ou déplace, corps `{"bucket", "from", "to", "to_bucket"}` (`to_bucket` vaut `bucket` par défaut) | 200 |
-| `POST /copy` | copie, même corps ; la copie a son propre contenu | 201 |
-| `POST /sign/{bucket}/{nom}` | crée une URL signée de lecture, corps `{"expires_in": 3600}` (secondes, 7 jours au plus) | 200 et `{"signed_url"}` |
-| `POST /sign/{bucket}` | en signe jusqu'à 1000, corps `{"names", "expires_in"}` | 200 et `[{"name", "signed_url"}]`, ou `{"name", "error"}` pour un fichier refusé |
-| `GET /sign/{bucket}/{nom}?token=` | télécharge par une URL signée, sans clé ni identité | 200 |
-| `POST /upload/sign/{bucket}/{nom}` | crée une URL signée d'envoi, corps facultatif `{"upsert": false}` | 200 et `{"signed_url", "token"}` |
-| `PUT /upload/sign/{bucket}/{nom}?token=` | envoie par une URL signée, sans clé ni identité | 201, 200 si remplacé |
-| `GET /public/{bucket}/{nom}` | télécharge un fichier d'un bucket public, sans clé ni identité | 200 |
+| `POST /bucket` | creates a bucket, body `{"id": "avatars", "public": false, "file_size_limit": null, "allowed_mime_types": null}` | 201 |
+| `GET /bucket` | lists buckets | 200 |
+| `GET /bucket/{bucket}` | reads a bucket | 200 |
+| `PUT /bucket/{bucket}` | changes `public`, `file_size_limit` or `allowed_mime_types`; an absent field stays, `null` removes the limit | 200 |
+| `DELETE /bucket/{bucket}` | deletes an empty bucket | 204 |
+| `POST /bucket/{bucket}/empty` | deletes the files the caller can delete, in batches of 1000 | 200 and `{"deleted"}` |
+| `POST /object/{bucket}/{name}` | uploads a file (raw body, type in `Content-Type`); `X-Upsert: true` to replace; optional `Cache-Control` and `X-Metadata` | 201, 200 if replaced |
+| `GET /object/{bucket}/{name}` | downloads a file (accepts `Range`, `If-None-Match`, `HEAD`, `?download`) | 200 |
+| `DELETE /object/{bucket}/{name}` | deletes a file | 200 |
+| `DELETE /object/{bucket}` | deletes up to 1000 files, body `{"names": [...]}`; returns those deleted | 200 |
+| `GET /info/{bucket}/{name}` | describes a file without downloading it | 200 |
+| `GET /list/{bucket}?prefix=&limit=&offset=` | lists files by name; `limit` 100 by default, 1000 at most | 200 |
+| `POST /move` | renames or moves, body `{"bucket", "from", "to", "to_bucket"}` (`to_bucket` defaults to `bucket`) | 200 |
+| `POST /copy` | copies, same body; the copy has its own content | 201 |
+| `POST /sign/{bucket}/{name}` | creates a signed download URL, body `{"expires_in": 3600}` (seconds, 7 days at most) | 200 and `{"signed_url"}` |
+| `POST /sign/{bucket}` | signs up to 1000, body `{"names", "expires_in"}` | 200 and `[{"name", "signed_url"}]`, or `{"name", "error"}` for a refused file |
+| `GET /sign/{bucket}/{name}?token=` | downloads through a signed URL, without a key or identity | 200 |
+| `POST /upload/sign/{bucket}/{name}` | creates a signed upload URL, optional body `{"upsert": false}` | 200 and `{"signed_url", "token"}` |
+| `PUT /upload/sign/{bucket}/{name}?token=` | uploads through a signed URL, without a key or identity | 201, 200 if replaced |
+| `GET /public/{bucket}/{name}` | downloads a file from a public bucket, without a key or identity | 200 |
 
-Un fichier est décrit par `{"bucket", "name", "size", "content_type", "cache_control", "user_metadata", "created_at", "updated_at"}`.
+A file is described by `{"bucket", "name", "size", "content_type", "cache_control", "user_metadata", "created_at", "updated_at"}`.
 
-Un nom de fichier est un chemin comme `alice/photo.png` : au plus 1024 octets, sans segment vide, `.` ou `..`, sans caractère de contrôle. Un ID de bucket fait 1 à 63 caractères parmi `a-z`, `0-9`, `-` et `_`.
+A file name is a path such as `alice/photo.png`: at most 1024 bytes, with no empty, `.` or `..` segment, and no control characters. A bucket ID is 1 to 63 characters among `a-z`, `0-9`, `-` and `_`.
 
-Les téléchargements portent `X-Content-Type-Options: nosniff` et `Content-Security-Policy: sandbox`, pour qu'un HTML ou un SVG envoyé ne puisse pas exécuter de script sur l'origine de l'API. Leur `ETag` change à chaque envoi. `?download` ajoute `Content-Disposition: attachment`, avec le nom donné (`?download=facture.pdf`) ou le dernier segment du chemin.
+Downloads carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so an uploaded HTML or SVG file cannot run a script on the API's origin. Their `ETag` changes with each upload. `?download` adds `Content-Disposition: attachment`, with the given name (`?download=invoice.pdf`) or the last segment of the path.
 
-Les fichiers publics sont servis avec le `Cache-Control` donné à l'envoi, `max-age=3600` par défaut : un fichier remplacé peut rester en cache aussi longtemps. Les autres téléchargements, signés compris, portent `private, no-cache`.
+Public files are served with the `Cache-Control` given at upload, `max-age=3600` by default: a replaced file can stay cached that long. Other downloads, signed ones included, carry `private, no-cache`.
 
-### Métadonnées d'un fichier
+### File metadata
 
-L'en-tête `X-Metadata` d'un envoi attache un objet JSON au fichier, au plus 4 Kio (`invalid_metadata`, `metadata_too_large`). Les caractères hors ASCII s'y écrivent en `\uXXXX`. L'objet est rendu dans `user_metadata`, et les politiques le lisent dans la colonne du même nom.
+The `X-Metadata` header of an upload attaches a JSON object to the file, 4 KiB at most (`invalid_metadata`, `metadata_too_large`). Non-ASCII characters are written in it as `\uXXXX`. The object is returned in `user_metadata`, and policies read it in the column of the same name.
 
-### Limites d'un bucket
+### Bucket limits
 
-`file_size_limit` (octets) et `allowed_mime_types` (`image/png`, ou `image/*` pour tous les sous-types d'`image`) s'appliquent aux envois directs ou signés, aux déplacements et aux copies. La taille ne dépasse jamais `MAX_FILE_SIZE`. Un fichier trop grand répond 413 `file_too_large` avec la limite du bucket ; un type refusé répond 400 `invalid_input` (`content_type_not_allowed`), avec les types acceptés dans `expected`. Les paramètres comme `charset` ne comptent pas.
+`file_size_limit` (bytes) and `allowed_mime_types` (`image/png`, or `image/*` for every `image` subtype) apply to direct or signed uploads, moves and copies. The size never exceeds `MAX_FILE_SIZE`. A file that is too large answers 413 `file_too_large` with the bucket's limit; a refused type answers 400 `invalid_input` (`content_type_not_allowed`), with the accepted types in `expected`. Parameters such as `charset` do not count.
 
-### URL signées
+### Signed URLs
 
-Une URL signée est rendue relative à la racine de l'API : la préfixer par `<URL du projet>/storage/v1`. Le gateway laisse passer sans clé `GET` sous `/storage/v1/sign` et `PUT` sous `/storage/v1/upload/sign`.
+A signed URL is returned relative to the API root: prefix it with `<project URL>/storage/v1`. The gateway lets `GET` under `/storage/v1/sign` and `PUT` under `/storage/v1/upload/sign` through without a key.
 
-- **Lecture** : créer l'URL demande de voir le fichier, avec son rôle et ses politiques. L'URL vise le contenu exact : elle répond 404 dès que le fichier est remplacé ou supprimé. Elle est signée par une clé dérivée de `GATEWAY_SECRET` : changer ce secret invalide toutes les URL, et c'est le seul moyen d'en révoquer une avant son expiration.
-- **Envoi** : l'URL vaut 2 heures et sert une fois, même si l'envoi est refusé. L'envoi s'exécute avec l'identité de celui qui l'a créée (rôle, ID, métadonnées du jeton) : les politiques décident à l'arrivée du fichier, en voyant sa taille et son type. Le service garde cette identité dans `storage.upload_tokens`, haché et hors de portée des rôles de l'API.
+- **Download**: creating the URL requires being able to see the file, with one's role and policies. The URL targets the exact content: it answers 404 as soon as the file is replaced or deleted. It is signed with a key derived from `GATEWAY_SECRET`: changing this secret invalidates every URL, and it is the only way to revoke one before it expires.
+- **Upload**: the URL is valid for 2 hours and can be used once, even if the upload is refused. The upload runs with the identity of whoever created it (role, ID, token metadata): policies decide when the file arrives, seeing its size and type. The service keeps this identity in `storage.upload_tokens`, hashed and out of reach of the API roles.
 
-Un jeton faux, expiré, déjà utilisé ou fait pour un autre fichier répond 400 `invalid_signature`.
+A token that is wrong, expired, already used or made for another file answers 400 `invalid_signature`.
 
-### Erreurs
+### Errors
 
-Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatifs qui n'apparaissent que s'ils ont une valeur : `reason` (cas précis), `parameter` (segment du chemin, paramètre d'URL, en-tête ou champ du corps en cause, ou `body`), `position` (caractère du corps JSON où la lecture a échoué, à partir de 1), `expected` (valeurs acceptées) et, pour un refus de Postgres, `code` (SQLSTATE), `hint`, `table`, `column` et `constraint`. Le `detail` de Postgres n'est pas renvoyé : il cite des valeurs de lignes que la RLS peut cacher.
+Format of decision 0016: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (path segment, URL parameter, header or body field involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and, for a refusal from Postgres, `code` (SQLSTATE), `hint`, `table`, `column` and `constraint`. Postgres's `detail` is not returned: it quotes row values that RLS may hide.
 
-| `error` | Statut | `reason` |
+| `error` | Status | `reason` |
 | --- | --- | --- |
 | `missing_identity` | 401 | |
-| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `content_type_not_allowed`, `invalid_mime_type`, `invalid_metadata`, `metadata_too_large`, `invalid_cache_control`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation` ; `body_too_large` (413) |
-| `invalid_signature` | 400 | aucune ; `parameter` vaut `token` |
-| `permission_denied` | 403 | `insufficient_privilege` (droit ou politique RLS) |
-| `not_found` | 404 | aucune (fichier absent ou invisible pour l'appelant), `unknown_route` |
+| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `content_type_not_allowed`, `invalid_mime_type`, `invalid_metadata`, `metadata_too_large`, `invalid_cache_control`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation`; `body_too_large` (413) |
+| `invalid_signature` | 400 | none; `parameter` is `token` |
+| `permission_denied` | 403 | `insufficient_privilege` (privilege or RLS policy) |
+| `not_found` | 404 | none (file absent or invisible to the caller), `unknown_route` |
 | `bucket_not_found` | 404 | |
-| `method_not_allowed` | 405 | `expected` et l'en-tête `Allow` donnent les méthodes acceptées |
-| `already_exists` | 409 | `bucket_exists`, `object_exists` (envoyer `X-Upsert: true` pour remplacer) |
+| `method_not_allowed` | 405 | `expected` and the `Allow` header give the accepted methods |
+| `already_exists` | 409 | `bucket_exists`, `object_exists` (send `X-Upsert: true` to replace) |
 | `bucket_not_empty` | 409 | |
 | `file_too_large` | 413 | |
 
-## Donner accès aux fichiers
+## Granting access to files
 
-Le service crée au démarrage les tables `storage.buckets` et `storage.objects`. Seul `service_role` crée et supprime des buckets ; `anon` et `authenticated` peuvent les lister. Sur `storage.objects`, la RLS est active sans politique : personne d'autre que `service_role` n'accède aux fichiers tant que le projet n'en ajoute pas.
+At startup, the service creates the `storage.buckets` and `storage.objects` tables. Only `service_role` creates and deletes buckets; `anon` and `authenticated` can list them. On `storage.objects`, RLS is enabled without a policy: nobody other than `service_role` accesses files until the project adds one.
 
-`owner` vaut l'ID de l'utilisateur qui a envoyé le fichier. Un dossier par utilisateur dans le bucket `avatars` :
+`owner` is the ID of the user who uploaded the file. One folder per user in the `avatars` bucket:
 
 ```sql
 CREATE POLICY own_avatars ON storage.objects FOR ALL TO authenticated
@@ -85,7 +85,7 @@ CREATE POLICY own_avatars ON storage.objects FOR ALL TO authenticated
     WITH CHECK (bucket_id = 'avatars' AND owner = baseveo.user_id());
 ```
 
-Lecture par tous les utilisateurs connectés, écriture par leur propriétaire seulement :
+Read by every signed-in user, write by their owner only:
 
 ```sql
 CREATE POLICY read_documents ON storage.objects FOR SELECT TO authenticated USING (bucket_id = 'documents');
@@ -93,14 +93,14 @@ CREATE POLICY write_own_documents ON storage.objects FOR INSERT TO authenticated
     WITH CHECK (bucket_id = 'documents' AND owner = baseveo.user_id());
 ```
 
-Lecture réservée aux abonnés, selon `app_metadata` du jeton, que seul `service_role` écrit (`baseveo.user_metadata()` rend de même l'objet que l'utilisateur écrit, à ne pas utiliser pour décider d'un accès) :
+Read restricted to subscribers, based on the token's `app_metadata`, which only `service_role` writes (`baseveo.user_metadata()` likewise returns the object the user writes, not to be used for access decisions):
 
 ```sql
 CREATE POLICY paying_readers ON storage.objects FOR SELECT TO authenticated
     USING (bucket_id = 'reports' AND baseveo.app_metadata()->>'plan' = 'pro');
 ```
 
-Un dossier par utilisateur, nommé par son ID, et des images seulement, avec les fonctions `storage.foldername(name)` (les dossiers, en `text[]`), `storage.filename(name)` (le dernier segment) et `storage.extension(name)` (après le dernier point, `''` sans point) :
+One folder per user, named by their ID, and images only, with the functions `storage.foldername(name)` (the folders, as `text[]`), `storage.filename(name)` (the last segment) and `storage.extension(name)` (after the last dot, `''` without a dot):
 
 ```sql
 CREATE POLICY own_folder_images ON storage.objects FOR INSERT TO authenticated
@@ -109,30 +109,30 @@ CREATE POLICY own_folder_images ON storage.objects FOR INSERT TO authenticated
         AND storage.extension(name) IN ('png', 'jpg', 'webp'));
 ```
 
-Remplacer un fichier (`X-Upsert: true`) demande aussi le droit `UPDATE` sur sa ligne. Déplacer demande `UPDATE`, avec un `WITH CHECK` qui accepte la destination ; copier demande `SELECT` sur la source et `INSERT` sur la destination. Vider un bucket et supprimer en lot ne touchent que les fichiers que l'appelant peut supprimer.
+Replacing a file (`X-Upsert: true`) also requires the `UPDATE` privilege on its row. Moving requires `UPDATE`, with a `WITH CHECK` that accepts the destination; copying requires `SELECT` on the source and `INSERT` on the destination. Emptying a bucket and bulk deletes only touch the files the caller can delete.
 
 ## Configuration
 
-| Variable | Défaut | Rôle |
+| Variable | Default | Role |
 | --- | --- | --- |
-| `DATABASE_URL` | obligatoire | Connexion en superutilisateur au premier démarrage, qui crée les rôles |
-| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
-| `STORAGE_PATH` | `/data` | Dossier du contenu des fichiers |
-| `MAX_FILE_SIZE` | `52428800` (50 Mio) | Taille maximum d'un fichier, en octets |
-| `STATEMENT_TIMEOUT` | `10s` | Durée maximum d'une requête SQL |
-| `PORT` | `8004` | Port d'écoute |
+| `DATABASE_URL` | required | Superuser connection on first start, which creates the roles |
+| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
+| `STORAGE_PATH` | `/data` | Folder for file contents |
+| `MAX_FILE_SIZE` | `52428800` (50 MiB) | Maximum file size, in bytes |
+| `STATEMENT_TIMEOUT` | `10s` | Maximum duration of an SQL query |
+| `PORT` | `8004` | Listening port |
 
-Postgres 18 au minimum : le remplacement d'un fichier lit l'ancien identifiant avec `RETURNING old.file_id`.
+Postgres 18 at minimum: replacing a file reads the old ID with `RETURNING old.file_id`.
 
-## Vérifier
+## Checking
 
 ```bash
 make check
 ```
 
-Lance golangci-lint, les tests unitaires (avec le détecteur de race) puis la compilation.
+Runs golangci-lint, the unit tests (with the race detector) then the build.
 
-Tests d'intégration : métadonnées sur un Postgres jetable en superutilisateur (ils créent des rôles et suppriment le schéma `storage`), disque dans des dossiers temporaires :
+Integration tests: metadata on a throwaway Postgres as a superuser (they create roles and drop the `storage` schema), disk in temporary folders:
 
 ```bash
 docker run -d --rm --name baseveo-storage-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55464:5432 postgres:18
@@ -140,13 +140,13 @@ BASEVEO_STORAGE_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55464/post
 docker stop baseveo-storage-test-db
 ```
 
-## Pas encore fait
+## Not done yet
 
-- Compatibilité S3 (signatures AWS, multipart), envoi en plusieurs parties (TUS), transformations d'images.
-- Nettoyage des jetons d'envoi expirés dans `storage.upload_tokens`.
-- Nettoyage des fichiers orphelins : un fichier écrit puis refusé est supprimé aussitôt, mais un arrêt brutal entre l'écriture et l'enregistrement peut en laisser un sur disque.
-- Stockage objet distant (S3, R2) à la place du disque local, qui limite le service à une instance.
+- S3 compatibility (AWS signatures, multipart), resumable uploads (TUS), image transformations.
+- Cleanup of expired upload tokens in `storage.upload_tokens`.
+- Cleanup of orphan files: a file written then refused is deleted right away, but a hard stop between writing and recording can leave one on disk.
+- Remote object storage (S3, R2) instead of the local disk, which limits the service to one instance.
 
-## Licence
+## License
 
-Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.

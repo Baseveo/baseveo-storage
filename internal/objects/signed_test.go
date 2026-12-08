@@ -160,6 +160,21 @@ func TestASignedUploadTokenServesOnce(t *testing.T) {
 	require.ErrorIs(t, upload(), objects.ErrInvalidSignature)
 }
 
+func TestSigningAnUploadDeletesExpiredTokens(t *testing.T) {
+	fixture := newServiceFixture()
+	_, err := fixture.service.SignUpload(t.Context(), alice, aliceAvatar, false)
+	require.NoError(t, err)
+	fixture.clock.Advance(time.Hour)
+	_, err = fixture.service.SignUpload(t.Context(), alice, aliceAvatar, false)
+	require.NoError(t, err)
+	fixture.clock.Advance(time.Hour)
+
+	_, err = fixture.service.SignUpload(t.Context(), alice, aliceAvatar, false)
+
+	require.NoError(t, err)
+	assert.Len(t, fixture.metadata.uploadTokens, 2, "the first token expired and is gone, the second one is still valid")
+}
+
 func TestASignedUploadTokenIsRefused(t *testing.T) {
 	tests := []struct {
 		name     string

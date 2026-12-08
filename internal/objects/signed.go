@@ -106,10 +106,11 @@ func (service *Service) SignUpload(ctx context.Context, caller Caller, location 
 		return SignedUpload{}, err
 	}
 	token := service.newSecret()
+	now := service.now()
 	err := service.metadata.SaveUploadToken(ctx, UploadToken{
 		Hash: hashToken(token), Location: location, Upsert: upsert, Caller: caller,
-		ExpiresAt: service.now().Add(uploadTokenLifetime),
-	})
+		ExpiresAt: now.Add(uploadTokenLifetime),
+	}, now)
 	if err != nil {
 		return SignedUpload{}, err
 	}

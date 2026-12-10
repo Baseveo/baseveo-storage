@@ -25,6 +25,10 @@ import (
 	"github.com/baseveo/baseveo-storage/internal/postgres"
 )
 
+// version is set at build time (-ldflags "-X main.version=v1.2.3") by the release image, and
+// reported by /healthz.
+var version = "dev"
+
 const (
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
@@ -84,9 +88,10 @@ func run() error {
 		return fmt.Errorf("create gateway guard: %w", err)
 	}
 
-	// Health checks stay outside the guard: they carry no identity and reveal nothing.
+	// Health checks stay outside the guard: they carry no identity and reveal nothing but the
+	// version.
 	router := http.NewServeMux()
-	router.Handle("GET /healthz", health.NewHandler("storage"))
+	router.Handle("GET /healthz", health.NewHandler("storage", version))
 	router.Handle("/", guard.Wrap(objects.NewHandler(service, settings.MaxFileSize, logger).Routes()))
 
 	address := ":" + settings.Port

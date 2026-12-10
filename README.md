@@ -122,6 +122,8 @@ Replacing a file (`X-Upsert: true`) also requires the `UPDATE` privilege on its 
 | `STATEMENT_TIMEOUT` | `10s` | Maximum duration of an SQL query |
 | `PORT` | `8004` | Listening port |
 
+`GET /healthz` answers without the gateway secret: `{"service":"storage","status":"ok","version"}`, the version being the release tag, or `dev` for a local build. Through the gateway: `GET /storage/v1/healthz` with an API key.
+
 Postgres 18 at minimum: replacing a file reads the old ID with `RETURNING old.file_id`.
 
 ## Checking

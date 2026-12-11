@@ -7,10 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"time"
 )
+
+// temporaryPrefix starts the name of a file being uploaded, before it is renamed into place.
+const temporaryPrefix = ".upload-"
 
 // fileIDPattern accepts the lowercase UUIDs the service generates and nothing that could
 // leave the directory.
@@ -39,7 +45,7 @@ func (files *Files) Write(fileID string, content io.Reader) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	temporary, err := os.CreateTemp(files.root, ".upload-*")
+	temporary, err := os.CreateTemp(files.root, temporaryPrefix+"*")
 	if err != nil {
 		return 0, fmt.Errorf("create temporary file: %w", err)
 	}
@@ -75,6 +81,66 @@ func (files *Files) Remove(fileID string) error {
 		return err
 	}
 	return os.Remove(target)
+}
+
+// FileIDs returns the identifiers of the contents last written before before. Contents written
+// since may belong to an upload whose row is not recorded yet.
+func (files *Files) FileIDs(before time.Time) ([]string, error) {
+	var fileIDs []string
+	err := files.walk(before, func(entry fs.DirEntry) error {
+		if fileIDPattern.MatchString(entry.Name()) {
+			fileIDs = append(fileIDs, entry.Name())
+		}
+		return nil
+	})
+	return fileIDs, err
+}
+
+// RemoveUnfinished deletes the temporary files of uploads last written before before: a hard
+// stop during an upload leaves its temporary file behind. It returns how many it deleted.
+func (files *Files) RemoveUnfinished(before time.Time) (int, error) {
+	removed := 0
+	err := files.walk(before, func(entry fs.DirEntry) error {
+		if !strings.HasPrefix(entry.Name(), temporaryPrefix) {
+			return nil
+		}
+		err := os.Remove(filepath.Join(files.root, entry.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil {
+			removed++
+		}
+		return err
+	})
+	return removed, err
+}
+
+// walk calls visit for each regular file of the root last written before before.
+func (files *Files) walk(before time.Time, visit func(fs.DirEntry) error) error {
+	entries, err := os.ReadDir(files.root)
+	if err != nil {
+		return fmt.Errorf("read storage directory: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Removed since the directory was read.
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", entry.Name(), err)
+		}
+		if !info.ModTime().Before(before) {
+			continue
+		}
+		if err := visit(entry); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (files *Files) path(fileID string) (string, error) {

@@ -262,10 +262,26 @@ func (metadata *memoryMetadata) UseUploadToken(_ context.Context, hash []byte, n
 	return token, nil
 }
 
-// memoryFiles keeps contents in a map and records what was removed.
+func (metadata *memoryMetadata) UnusedFileIDs(_ context.Context, fileIDs []string) ([]string, error) {
+	used := map[string]bool{}
+	for _, object := range metadata.objects {
+		used[object.FileID] = true
+	}
+	var unused []string
+	for _, fileID := range fileIDs {
+		if !used[fileID] {
+			unused = append(unused, fileID)
+		}
+	}
+	return unused, nil
+}
+
+// memoryFiles keeps contents in a map and records what was removed. Every content counts as
+// written long ago; unfinished counts the leftovers RemoveUnfinished deletes.
 type memoryFiles struct {
-	contents map[string][]byte
-	removed  []string
+	contents   map[string][]byte
+	removed    []string
+	unfinished int
 }
 
 func newMemoryFiles() *memoryFiles {
@@ -293,6 +309,21 @@ func (files *memoryFiles) Remove(fileID string) error {
 	files.removed = append(files.removed, fileID)
 	delete(files.contents, fileID)
 	return nil
+}
+
+func (files *memoryFiles) FileIDs(time.Time) ([]string, error) {
+	fileIDs := make([]string, 0, len(files.contents))
+	for fileID := range files.contents {
+		fileIDs = append(fileIDs, fileID)
+	}
+	sort.Strings(fileIDs)
+	return fileIDs, nil
+}
+
+func (files *memoryFiles) RemoveUnfinished(time.Time) (int, error) {
+	removed := files.unfinished
+	files.unfinished = 0
+	return removed, nil
 }
 
 type readSeekNopCloser struct{ *bytes.Reader }

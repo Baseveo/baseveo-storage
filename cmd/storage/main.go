@@ -32,6 +32,8 @@ var version = "dev"
 const (
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
+	// orphanSweepInterval spaces the searches for orphan files, after the one at start.
+	orphanSweepInterval = 24 * time.Hour
 )
 
 func main() {
@@ -101,6 +103,8 @@ func run() error {
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
+	go removeOrphansPeriodically(signalContext, service, logger)
+
 	serverErrors := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "address", address, "storage_path", settings.StoragePath)
@@ -120,6 +124,29 @@ func run() error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(shutdownContext)
+}
+
+// removeOrphansPeriodically deletes orphan files at start, which follows any hard stop that
+// left some, then once a day for removals that failed while the service ran.
+func removeOrphansPeriodically(ctx context.Context, service *objects.Service, logger *slog.Logger) {
+	ticker := time.NewTicker(orphanSweepInterval)
+	defer ticker.Stop()
+	for {
+		removed, err := service.RemoveOrphanFiles(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			logger.Error("remove orphan files", "removed", removed, "error", err)
+		case removed > 0:
+			logger.Info("removed orphan files", "removed", removed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // newSecret returns an upload token: 256 random bits, as text for URLs.

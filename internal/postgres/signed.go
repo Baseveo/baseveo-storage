@@ -11,6 +11,20 @@ import (
 	"github.com/baseveo/baseveo-storage/internal/objects"
 )
 
+// UnusedFileIDs returns those of fileIDs that no object points to, as the service's own user:
+// it looks for orphan files, whoever owns them.
+func (metadata *Metadata) UnusedFileIDs(ctx context.Context, fileIDs []string) ([]string, error) {
+	rows, err := metadata.pool.Query(ctx, `
+		SELECT id FROM unnest($1::text[]) AS id
+		WHERE NOT EXISTS (SELECT 1 FROM storage.objects WHERE file_id = id::uuid)`,
+		fileIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // GetSignedObject reads the description whose contents are fileID, as the service's own user:
 // the signature the service checked is the permission.
 func (metadata *Metadata) GetSignedObject(ctx context.Context, location objects.Location, fileID string) (objects.Object, error) {

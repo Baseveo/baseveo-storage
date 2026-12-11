@@ -150,6 +150,8 @@ type Metadata interface {
 	// UseUploadToken deletes the token with hash and returns it; ErrInvalidSignature if there is
 	// none or it expired before now.
 	UseUploadToken(ctx context.Context, hash []byte, now time.Time) (UploadToken, error)
+	// UnusedFileIDs returns those of fileIDs that no object points to, whoever asks.
+	UnusedFileIDs(ctx context.Context, fileIDs []string) ([]string, error)
 }
 
 // Files keeps file contents under opaque identifiers.
@@ -159,6 +161,11 @@ type Files interface {
 	Write(fileID string, content io.Reader) (int64, error)
 	Open(fileID string) (io.ReadSeekCloser, error)
 	Remove(fileID string) error
+	// FileIDs returns the identifiers of the contents last written before before.
+	FileIDs(before time.Time) ([]string, error)
+	// RemoveUnfinished deletes the leftovers of uploads interrupted before before, and returns
+	// how many it deleted.
+	RemoveUnfinished(before time.Time) (int, error)
 }
 
 // FileTooLargeError reports a file over Limit bytes. It unwraps to ErrFileTooLarge.

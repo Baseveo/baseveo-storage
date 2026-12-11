@@ -164,6 +164,18 @@ func TestSavingAnUploadTokenDeletesExpiredOnes(t *testing.T) {
 	assert.Equal(t, []string{"new", "valid"}, hashes)
 }
 
+func TestUnusedFileIDsAreThoseNoObjectPointsTo(t *testing.T) {
+	_, metadata := setUp(t)
+	used, unused := "20000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000002"
+	_, _, err := metadata.PutObject(t.Context(), service, object("logos", "me.png", used), false)
+	require.NoError(t, err)
+
+	found, err := metadata.UnusedFileIDs(t.Context(), []string{used, unused})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{unused}, found)
+}
+
 func TestUploadTokensAreHiddenFromTheAPIRoles(t *testing.T) {
 	pool, _ := setUp(t)
 	transaction, err := pool.Begin(t.Context())

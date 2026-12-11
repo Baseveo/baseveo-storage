@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,6 +69,48 @@ func TestIdentifiersThatAreNotGeneratedUUIDsAreRefused(t *testing.T) {
 	_, err = files.Open("../../etc/passwd")
 
 	assert.ErrorIs(t, err, disk.ErrInvalidFileID)
+}
+
+// writeOld writes a file under root and dates it two hours back.
+func writeOld(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	twoHoursAgo := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(path, twoHoursAgo, twoHoursAgo))
+}
+
+func TestFileIDsListsTheContentsWrittenBefore(t *testing.T) {
+	root := t.TempDir()
+	files, err := disk.New(root)
+	require.NoError(t, err)
+	old, recent := disk.NewFileID(), disk.NewFileID()
+	writeOld(t, filepath.Join(root, old))
+	writeOld(t, filepath.Join(root, "notes.txt"))
+	_, err = files.Write(recent, strings.NewReader("x"))
+	require.NoError(t, err)
+
+	fileIDs, err := files.FileIDs(time.Now().Add(-time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{old}, fileIDs)
+}
+
+func TestRemoveUnfinishedDeletesOnlyOldTemporaryFiles(t *testing.T) {
+	root := t.TempDir()
+	files, err := disk.New(root)
+	require.NoError(t, err)
+	old, recent, contents := filepath.Join(root, ".upload-old"), filepath.Join(root, ".upload-recent"), filepath.Join(root, disk.NewFileID())
+	writeOld(t, old)
+	writeOld(t, contents)
+	require.NoError(t, os.WriteFile(recent, []byte("part"), 0o600))
+
+	removed, err := files.RemoveUnfinished(time.Now().Add(-time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+	assert.NoFileExists(t, old)
+	assert.FileExists(t, recent, "an upload may still be writing it")
+	assert.FileExists(t, contents)
 }
 
 type failingReader struct{ err error }

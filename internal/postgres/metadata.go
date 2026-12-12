@@ -224,7 +224,7 @@ func translate(err error, conflict error) error {
 	return err
 }
 
-// refusal keeps what Postgres said about the refusal, for the client to see (decision 0016).
+// refusal keeps what Postgres said about the refusal, for the client to see.
 // Detail is left out: it quotes row values, which row level security may hide from the caller.
 func refusal(kind error, postgresError *pgconn.PgError) error {
 	return &objects.DatabaseError{

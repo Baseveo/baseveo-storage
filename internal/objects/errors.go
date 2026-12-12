@@ -1,7 +1,7 @@
 package objects
 
-// InputError is a refused part of a request, with the precise reason the API reports for it
-// (decision 0016). It unwraps to ErrInvalidInput.
+// InputError is a refused part of a request, with the precise reason the API reports for it.
+// It unwraps to ErrInvalidInput.
 type InputError struct {
 	Reason string
 	// Parameter names what the client sent wrong: a path segment, a query parameter, a header

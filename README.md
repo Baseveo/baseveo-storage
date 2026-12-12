@@ -152,10 +152,9 @@ BASEVEO_STORAGE_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55464/post
 docker stop baseveo-storage-test-db
 ```
 
-## Not done yet
+## Planned work
 
-- S3 compatibility (AWS signatures, multipart), resumable uploads (TUS), image transformations.
-- Remote object storage (S3, R2) instead of the local disk, which limits the service to one instance.
+What is planned, and the known gaps, are described in the [issues of this repository](https://github.com/Baseveo/baseveo-storage/issues). This README describes only what exists.
 
 ## License
 

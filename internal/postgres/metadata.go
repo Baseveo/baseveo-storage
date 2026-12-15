@@ -22,13 +22,18 @@ const (
 
 // Metadata stores buckets and object descriptions in Postgres.
 type Metadata struct {
-	pool             *pgxpool.Pool
+	// requests connects as a login role that can only switch to the request roles: a caller's
+	// work runs there, with the project's policies, and a RESET ROLE in them stops at it.
+	requests *pgxpool.Pool
+	// service connects as the owner of the storage schema, for the service's own queries:
+	// signed links, upload tokens, public files and orphan files. They run no project SQL.
+	service          *pgxpool.Pool
 	statementTimeout time.Duration
 }
 
 // NewMetadata returns the store. Each query is cancelled after statementTimeout.
-func NewMetadata(pool *pgxpool.Pool, statementTimeout time.Duration) *Metadata {
-	return &Metadata{pool: pool, statementTimeout: statementTimeout}
+func NewMetadata(requests, service *pgxpool.Pool, statementTimeout time.Duration) *Metadata {
+	return &Metadata{requests: requests, service: service, statementTimeout: statementTimeout}
 }
 
 // CreateBucket inserts a bucket; ErrAlreadyExists if its ID is taken.
@@ -126,7 +131,7 @@ func (metadata *Metadata) GetObject(ctx context.Context, caller objects.Caller, 
 // without a caller role: being in a public bucket is the permission.
 func (metadata *Metadata) GetPublicObject(ctx context.Context, bucket, name string) (objects.Object, error) {
 	var object objects.Object
-	err := metadata.pool.QueryRow(ctx, `
+	err := metadata.service.QueryRow(ctx, `
 		SELECT `+objectColumns+`
 		FROM storage.objects
 		WHERE bucket_id = $1 AND name = $2
@@ -177,7 +182,7 @@ func (metadata *Metadata) ListObjects(ctx context.Context, caller objects.Caller
 // asCaller runs work in its own transaction, as the caller's role and with the caller's
 // identity visible to policies through baseveo.user_id() and baseveo.role().
 func (metadata *Metadata) asCaller(ctx context.Context, caller objects.Caller, work func(pgx.Tx) error) error {
-	return callerrole.Run(ctx, metadata.pool, callerrole.Caller(caller), metadata.statementTimeout, work)
+	return callerrole.Run(ctx, metadata.requests, callerrole.Caller(caller), metadata.statementTimeout, work)
 }
 
 func objectTargets(object *objects.Object) []any {

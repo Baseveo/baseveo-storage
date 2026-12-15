@@ -42,7 +42,7 @@ func (metadata *Metadata) UpdateBucket(ctx context.Context, caller objects.Calle
 // one the project has not let read storage.buckets.
 func (metadata *Metadata) BucketLimits(ctx context.Context, id string) (objects.Bucket, error) {
 	var bucket objects.Bucket
-	err := metadata.pool.QueryRow(ctx, "SELECT "+bucketColumns+" FROM storage.buckets WHERE id = $1", id).Scan(bucketTargets(&bucket)...)
+	err := metadata.service.QueryRow(ctx, "SELECT "+bucketColumns+" FROM storage.buckets WHERE id = $1", id).Scan(bucketTargets(&bucket)...)
 	return bucket, translateBucket(err)
 }
 

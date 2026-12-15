@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/baseveo/baseveo-go/callerrole"
 	"github.com/baseveo/baseveo-go/gatewayauth"
 	"github.com/baseveo/baseveo-go/requestid"
 	"github.com/baseveo/baseveo-storage/internal/config"
@@ -56,16 +57,22 @@ func run() error {
 	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(signalContext, settings.DatabaseURL)
+	ownerPool, err := pgxpool.New(signalContext, settings.OwnerDatabaseURL)
+	if err != nil {
+		return fmt.Errorf("create owner database pool: %w", err)
+	}
+	defer ownerPool.Close()
+	if err := postgres.Migrate(signalContext, ownerPool); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+	requestPool, err := pgxpool.New(signalContext, settings.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("create database pool: %w", err)
 	}
-	defer pool.Close()
-	if err := pool.Ping(signalContext); err != nil {
-		return fmt.Errorf("reach database: %w", err)
-	}
-	if err := postgres.Migrate(signalContext, pool); err != nil {
-		return fmt.Errorf("migrate database: %w", err)
+	defer requestPool.Close()
+	// Requests run the project's policies: a RESET ROLE in them must not reach the owner.
+	if err := callerrole.CheckLoginRole(signalContext, requestPool); err != nil {
+		return fmt.Errorf("DATABASE_URL: %w", err)
 	}
 
 	files, err := disk.New(settings.StoragePath)
@@ -74,7 +81,7 @@ func run() error {
 	}
 	logger := slog.Default()
 	service := objects.NewService(objects.Dependencies{
-		Metadata:  postgres.NewMetadata(pool, settings.StatementTimeout),
+		Metadata:  postgres.NewMetadata(requestPool, ownerPool, settings.StatementTimeout),
 		Files:     files,
 		NewFileID: disk.NewFileID,
 		NewSecret: newSecret,

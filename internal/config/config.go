@@ -14,8 +14,13 @@ const defaultMaxFileSize = 50 << 20
 
 // Config holds the storage service settings.
 type Config struct {
-	Port        string
+	Port string
+	// DatabaseURL connects as the login role requests run from, which can reach nothing but
+	// the three request roles.
 	DatabaseURL string
+	// OwnerDatabaseURL connects as the owner of the storage schema: for the migrations, and
+	// for the service's own queries, which run no project SQL.
+	OwnerDatabaseURL string
 	// GatewaySecret is what the gateway sends to show that a request comes from it.
 	GatewaySecret    string
 	StoragePath      string
@@ -28,13 +33,17 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
 
 	settings := Config{
-		Port:          valueOr(lookup, "PORT", "8004"),
-		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
-		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
-		StoragePath:   valueOr(lookup, "STORAGE_PATH", "/data"),
+		Port:             valueOr(lookup, "PORT", "8004"),
+		DatabaseURL:      valueOr(lookup, "DATABASE_URL", ""),
+		OwnerDatabaseURL: valueOr(lookup, "OWNER_DATABASE_URL", ""),
+		GatewaySecret:    valueOr(lookup, "GATEWAY_SECRET", ""),
+		StoragePath:      valueOr(lookup, "STORAGE_PATH", "/data"),
 	}
 	if settings.DatabaseURL == "" {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
+	}
+	if settings.OwnerDatabaseURL == "" {
+		problems = append(problems, errors.New("OWNER_DATABASE_URL is required: the owner runs the migrations, and DATABASE_URL is now the login role requests run from"))
 	}
 	if len(settings.GatewaySecret) < gatewayauth.MinimumSecretBytes {
 		problems = append(problems, fmt.Errorf("GATEWAY_SECRET must be at least %d bytes", gatewayauth.MinimumSecretBytes))

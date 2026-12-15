@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/baseveo/baseveo-go/callerrole"
 	"github.com/baseveo/baseveo-storage/internal/objects"
 	"github.com/baseveo/baseveo-storage/internal/postgres"
 )
@@ -48,12 +50,42 @@ func setUp(t *testing.T) (*pgxpool.Pool, *postgres.Metadata) {
 			WITH CHECK (bucket_id = 'avatars' AND owner = baseveo.user_id())`)
 	require.NoError(t, err)
 
-	metadata := postgres.NewMetadata(pool, 5*time.Second)
+	metadata := postgres.NewMetadata(loginPool(t, pool), pool, 5*time.Second)
 	_, err = metadata.CreateBucket(t.Context(), service, objects.Bucket{ID: "avatars"})
 	require.NoError(t, err)
 	_, err = metadata.CreateBucket(t.Context(), service, objects.Bucket{ID: "logos", Public: true})
 	require.NoError(t, err)
 	return pool, metadata
+}
+
+const (
+	testLoginRole     = "storage_tests_login"
+	testLoginPassword = "storage-tests-login-password"
+)
+
+// loginPool connects as a login role that can reach nothing but the three request roles, as
+// the service's request pool does in production, after creating it with the superuser pool.
+func loginPool(t *testing.T, superuserPool *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	_, err := superuserPool.Exec(t.Context(), `
+		DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '`+testLoginRole+`') THEN
+				CREATE ROLE `+testLoginRole+` LOGIN NOINHERIT PASSWORD '`+testLoginPassword+`';
+			END IF;
+		END
+		$$;
+		GRANT anon, authenticated, service_role TO `+testLoginRole)
+	require.NoError(t, err)
+
+	settings := superuserPool.Config().Copy()
+	settings.ConnConfig.User = testLoginRole
+	settings.ConnConfig.Password = testLoginPassword
+	pool, err := pgxpool.NewWithConfig(t.Context(), settings)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, callerrole.CheckLoginRole(t.Context(), pool))
+	return pool
 }
 
 func object(bucket, name, fileID string) objects.Object {
@@ -208,4 +240,28 @@ func TestListMatchesThePrefixLiterally(t *testing.T) {
 	require.Len(t, found, 2)
 	assert.Equal(t, "100%/a.txt", found[0].Name)
 	assert.Equal(t, "100%/c.txt", found[1].Name)
+}
+
+func TestAPolicyThatResetsTheRoleCannotReadTheUploadTokens(t *testing.T) {
+	pool, metadata := setUp(t)
+	_, err := pool.Exec(t.Context(), `
+		CREATE FUNCTION public.count_upload_tokens_after_reset() RETURNS bigint LANGUAGE plpgsql AS $$
+			BEGIN
+				RESET ROLE;
+				RETURN (SELECT count(*) FROM storage.upload_tokens);
+			END $$;
+		GRANT EXECUTE ON FUNCTION public.count_upload_tokens_after_reset() TO authenticated;
+		CREATE POLICY reset_role ON storage.objects FOR SELECT TO authenticated
+			USING (public.count_upload_tokens_after_reset() >= 0)`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, cleanupErr := pool.Exec(context.Background(), "DROP FUNCTION IF EXISTS public.count_upload_tokens_after_reset() CASCADE")
+		assert.NoError(t, cleanupErr)
+	})
+	_, _, err = metadata.PutObject(t.Context(), service, object("avatars", aliceID+"/face.png", "00000000-0000-4000-8000-000000000001"), false)
+	require.NoError(t, err)
+
+	_, err = metadata.ListObjects(t.Context(), alice, "avatars", objects.ListOptions{Limit: 10})
+
+	require.ErrorIs(t, err, objects.ErrPermissionDenied)
 }

@@ -123,7 +123,8 @@ From 1.0.0, what this section lists keeps working within a major version: polici
 
 | Variable | Default | Role |
 | --- | --- | --- |
-| `DATABASE_URL` | required | Superuser connection on first start, which creates the roles |
+| `DATABASE_URL` | required | The login role requests run from: `NOINHERIT`, a member of `anon`, `authenticated` and `service_role` and of nothing else, owning nothing (checked at start-up). A `RESET ROLE` in a project's policy then stops at this role. `baseveo-infra` creates it as `baseveo_authenticator`; the `baseveo-rest` README shows the two statements |
+| `OWNER_DATABASE_URL` | required | The owner of the `storage` schema: runs the migrations, and the service's own queries that run no project SQL (signed links, upload tokens, public files, orphan files). On first start it needs the right to create the request roles |
 | `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
 | `STORAGE_PATH` | `/data` | Folder for file contents |
 | `MAX_FILE_SIZE` | `52428800` (50 MiB) | Maximum file size, in bytes |
@@ -146,7 +147,7 @@ make check
 
 Runs golangci-lint, the unit tests (with the race detector) then the build.
 
-Integration tests: metadata on a throwaway Postgres as a superuser (they create roles and drop the `storage` schema), disk in temporary folders:
+Integration tests: metadata on a throwaway Postgres as a superuser (they create roles, among them the `storage_tests_login` login role requests run from, and drop the `storage` schema), disk in temporary folders:
 
 ```bash
 docker run -d --rm --name baseveo-storage-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55464:5432 postgres:18

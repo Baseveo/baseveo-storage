@@ -11,9 +11,15 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpa
 # The image has no shell to create the data directory: build it here, owned by nonroot, so a
 # volume mounted on it starts writable.
 RUN mkdir -p /out/data
+# The binary contains the vendored modules and Go's standard library, whose licenses require
+# their text to come with it.
+RUN mkdir -p /out/licenses/go && cp LICENSE /out/licenses/ && cp /usr/local/go/LICENSE /out/licenses/go/ && \
+    find vendor -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'PATENTS*' \) \
+        ! -name '*.go' -exec cp --parents {} /out/licenses/ \;
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/storage /storage
+COPY --from=build /out/licenses /licenses
 COPY --from=build --chown=65532:65532 /out/data /data
 EXPOSE 8004
 ENTRYPOINT ["/storage"]

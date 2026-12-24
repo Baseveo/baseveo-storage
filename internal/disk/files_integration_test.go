@@ -176,6 +176,22 @@ func TestListingStopsWithItsContextAndWithItsVisitor(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestTheStoreIsReadyWhileItsDirectoryCanBeWritten(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contents")
+	files, err := disk.New(root)
+	require.NoError(t, err)
+
+	readyErr := files.Check(t.Context())
+	left, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(root))
+	goneErr := files.Check(t.Context())
+
+	require.NoError(t, readyErr)
+	assert.Empty(t, left, "the check leaves no file")
+	require.ErrorIs(t, goneErr, fs.ErrNotExist)
+}
+
 type failingReader struct{ err error }
 
 func (reader failingReader) Read([]byte) (int, error) { return 0, reader.err }

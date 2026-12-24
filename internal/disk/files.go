@@ -32,6 +32,8 @@ var ErrInvalidFileID = errors.New("invalid file ID")
 // Files stores contents under a root directory.
 type Files struct {
 	root string
+	// checking holds one token while Check uses the disk.
+	checking chan struct{}
 }
 
 // New returns a store in root, creating the directory if needed.
@@ -39,7 +41,40 @@ func New(root string) (*Files, error) {
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return nil, fmt.Errorf("create storage directory: %w", err)
 	}
-	return &Files{root: root}, nil
+	return &Files{root: root, checking: make(chan struct{}, 1)}, nil
+}
+
+// Check returns an error when a file cannot be written: directory gone or read-only, disk full.
+// It returns at the end of ctx even if the disk hangs, as a network disk can; nothing can stop
+// such an attempt, so no other one starts before it ends.
+func (files *Files) Check(ctx context.Context) error {
+	select {
+	case files.checking <- struct{}{}:
+	default:
+		return errors.New("the disk has not answered the previous check")
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-files.checking }()
+		done <- files.tryWriting()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// tryWriting writes a byte to a temporary file and removes it. If a hard stop leaves the file
+// behind, RemoveUnfinished deletes it.
+func (files *Files) tryWriting() error {
+	file, err := os.CreateTemp(files.root, temporaryPrefix+"*")
+	if err != nil {
+		return fmt.Errorf("create a file: %w", err)
+	}
+	_, err = file.Write([]byte{0})
+	return errors.Join(err, file.Close(), os.Remove(file.Name()))
 }
 
 // Write copies content to a temporary file, then renames it into place, so a reader never sees

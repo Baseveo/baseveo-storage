@@ -3,6 +3,7 @@
 package disk
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 
 // temporaryPrefix starts the name of a file being uploaded, before it is renamed into place.
 const temporaryPrefix = ".upload-"
+
+// directoryBatchSize is how many entries walk reads from the directory at a time.
+const directoryBatchSize = 1024
 
 // fileIDPattern accepts the lowercase UUIDs the service generates and nothing that could
 // leave the directory.
@@ -83,64 +87,108 @@ func (files *Files) Remove(fileID string) error {
 	return os.Remove(target)
 }
 
-// FileIDs returns the identifiers of the contents last written before before. Contents written
-// since may belong to an upload whose row is not recorded yet.
-func (files *Files) FileIDs(before time.Time) ([]string, error) {
-	var fileIDs []string
-	err := files.walk(before, func(entry fs.DirEntry) error {
-		if fileIDPattern.MatchString(entry.Name()) {
-			fileIDs = append(fileIDs, entry.Name())
+// FileIDs calls visit with the identifiers of the contents last written before before, at most
+// batchSize at a time, as it reads the directory: memory does not grow with the number of files.
+// Contents written since may belong to an upload whose row is not recorded yet. visit may remove
+// the files it is given. FileIDs stops at the end of ctx, or at the first error of visit, which
+// it returns as is; a file it cannot examine is left out, and reported once the others are done.
+func (files *Files) FileIDs(ctx context.Context, before time.Time, batchSize int, visit func(fileIDs []string) error) error {
+	batch := make([]string, 0, batchSize)
+	unread, err := files.walk(ctx, before, fileIDPattern.MatchString, func(name string) error {
+		batch = append(batch, name)
+		if len(batch) < batchSize {
+			return nil
 		}
-		return nil
+		err := visit(batch)
+		batch = batch[:0]
+		return err
 	})
-	return fileIDs, err
+	if err == nil && len(batch) > 0 {
+		err = visit(batch)
+	}
+	return errors.Join(err, unread.err())
 }
 
 // RemoveUnfinished deletes the temporary files of uploads last written before before: a hard
-// stop during an upload leaves its temporary file behind. It returns how many it deleted.
-func (files *Files) RemoveUnfinished(before time.Time) (int, error) {
+// stop during an upload leaves its temporary file behind. It returns how many it deleted. A file
+// it cannot delete does not keep it from deleting the others.
+func (files *Files) RemoveUnfinished(ctx context.Context, before time.Time) (int, error) {
 	removed := 0
-	err := files.walk(before, func(entry fs.DirEntry) error {
-		if !strings.HasPrefix(entry.Name(), temporaryPrefix) {
-			return nil
-		}
-		err := os.Remove(filepath.Join(files.root, entry.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err == nil {
+	var kept partialFailure
+	unread, err := files.walk(ctx, before, isTemporary, func(name string) error {
+		switch err := os.Remove(filepath.Join(files.root, name)); {
+		case err == nil:
 			removed++
+		case !errors.Is(err, fs.ErrNotExist):
+			kept.add(err)
 		}
-		return err
+		return nil
 	})
-	return removed, err
+	return removed, errors.Join(err, unread.err(), kept.err())
 }
 
-// walk calls visit for each regular file of the root last written before before.
-func (files *Files) walk(before time.Time, visit func(fs.DirEntry) error) error {
-	entries, err := os.ReadDir(files.root)
+func isTemporary(name string) bool { return strings.HasPrefix(name, temporaryPrefix) }
+
+// partialFailure counts failures on single files and keeps the first one: a damaged disk could
+// otherwise fill the memory, and the logs, with one error per file.
+type partialFailure struct {
+	count int
+	first error
+}
+
+func (failure *partialFailure) add(err error) {
+	if failure.count == 0 {
+		failure.first = err
+	}
+	failure.count++
+}
+
+func (failure *partialFailure) err() error {
+	if failure.count == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d files left, first error: %w", failure.count, failure.first)
+}
+
+// walk calls visit with the name of each regular file of the root that wanted accepts and that
+// was last written before before. It reads the directory progressively, and checks ctx each time. A
+// file added or removed meanwhile may be missed: the next walk sees it.
+func (files *Files) walk(ctx context.Context, before time.Time, wanted func(name string) bool, visit func(name string) error) (partialFailure, error) {
+	var unread partialFailure
+	directory, err := os.Open(files.root)
 	if err != nil {
-		return fmt.Errorf("read storage directory: %w", err)
+		return unread, fmt.Errorf("open storage directory: %w", err)
 	}
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			continue
+	defer directory.Close() //nolint:errcheck // Nothing was written: there is nothing to lose.
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return unread, err
 		}
-		info, err := entry.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // Removed since the directory was read.
+		entries, readErr := directory.ReadDir(directoryBatchSize)
+		for _, entry := range entries {
+			if !wanted(entry.Name()) || !entry.Type().IsRegular() {
+				continue
+			}
+			info, err := entry.Info()
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				// Removed since the directory was read.
+			case err != nil:
+				unread.add(err)
+			case info.ModTime().Before(before):
+				if err := visit(entry.Name()); err != nil {
+					return unread, err
+				}
+			}
 		}
-		if err != nil {
-			return fmt.Errorf("read %s: %w", entry.Name(), err)
+		if errors.Is(readErr, io.EOF) {
+			return unread, nil
 		}
-		if !info.ModTime().Before(before) {
-			continue
-		}
-		if err := visit(entry); err != nil {
-			return err
+		if readErr != nil {
+			return unread, fmt.Errorf("read storage directory: %w", readErr)
 		}
 	}
-	return nil
 }
 
 func (files *Files) path(fileID string) (string, error) {

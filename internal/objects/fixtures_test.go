@@ -3,6 +3,7 @@ package objects_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -27,6 +28,10 @@ type memoryMetadata struct {
 	uploadTokens map[string]objects.UploadToken
 	// lastCaller is the caller of the last ListBuckets.
 	lastCaller objects.Caller
+	// unusedQueries counts the calls to UnusedFileIDs; unusedFails, when set, tells which fail,
+	// from 1.
+	unusedQueries int
+	unusedFails   func(call int) bool
 	// lastPutCaller is the caller of the last PutObject.
 	lastPutCaller objects.Caller
 }
@@ -263,6 +268,11 @@ func (metadata *memoryMetadata) UseUploadToken(_ context.Context, hash []byte, n
 }
 
 func (metadata *memoryMetadata) UnusedFileIDs(_ context.Context, fileIDs []string) ([]string, error) {
+	metadata.unusedQueries++
+	if metadata.unusedFails != nil && metadata.unusedFails(metadata.unusedQueries) {
+		// Some of the answer may have arrived before the failure.
+		return fileIDs[:1], errors.New("database unavailable")
+	}
 	used := map[string]bool{}
 	for _, object := range metadata.objects {
 		used[object.FileID] = true
@@ -282,6 +292,10 @@ type memoryFiles struct {
 	contents   map[string][]byte
 	removed    []string
 	unfinished int
+	// stuck contents cannot be removed.
+	stuck map[string]bool
+	// largestBatch is the most identifiers FileIDs gave at once.
+	largestBatch int
 }
 
 func newMemoryFiles() *memoryFiles {
@@ -306,21 +320,30 @@ func (files *memoryFiles) Open(fileID string) (io.ReadSeekCloser, error) {
 }
 
 func (files *memoryFiles) Remove(fileID string) error {
+	if files.stuck[fileID] {
+		return errors.New("permission denied")
+	}
 	files.removed = append(files.removed, fileID)
 	delete(files.contents, fileID)
 	return nil
 }
 
-func (files *memoryFiles) FileIDs(time.Time) ([]string, error) {
+func (files *memoryFiles) FileIDs(_ context.Context, _ time.Time, batchSize int, visit func([]string) error) error {
 	fileIDs := make([]string, 0, len(files.contents))
 	for fileID := range files.contents {
 		fileIDs = append(fileIDs, fileID)
 	}
 	sort.Strings(fileIDs)
-	return fileIDs, nil
+	for batch := range slices.Chunk(fileIDs, batchSize) {
+		files.largestBatch = max(files.largestBatch, len(batch))
+		if err := visit(batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (files *memoryFiles) RemoveUnfinished(time.Time) (int, error) {
+func (files *memoryFiles) RemoveUnfinished(context.Context, time.Time) (int, error) {
 	removed := files.unfinished
 	files.unfinished = 0
 	return removed, nil

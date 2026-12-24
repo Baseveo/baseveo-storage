@@ -139,14 +139,20 @@ func removeOrphansPeriodically(ctx context.Context, service *objects.Service, lo
 	ticker := time.NewTicker(orphanSweepInterval)
 	defer ticker.Stop()
 	for {
-		removed, err := service.RemoveOrphanFiles(ctx)
+		started := time.Now()
+		report, err := service.RemoveOrphanFiles(ctx)
+		attributes := []any{
+			"checked", report.Checked, "removed", report.Removed, "skipped", report.Skipped,
+			"failed", report.Failed, "duration", time.Since(started).Round(time.Millisecond),
+		}
 		switch {
 		case ctx.Err() != nil:
+			logger.Info("search for orphan files interrupted, it starts over with the service", attributes...)
 			return
 		case err != nil:
-			logger.Error("remove orphan files", "removed", removed, "error", err)
-		case removed > 0:
-			logger.Info("removed orphan files", "removed", removed)
+			logger.Error("orphan files not all removed, the next search tries again", append(attributes, "error", err)...)
+		case report.Removed > 0:
+			logger.Info("removed orphan files", attributes...)
 		}
 		select {
 		case <-ctx.Done():

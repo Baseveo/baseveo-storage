@@ -133,6 +133,21 @@ From 1.0.0, what this section lists keeps working within a major version: polici
 
 At start, then once a day, the service deletes the orphan files in `STORAGE_PATH` written more than an hour ago: contents no object points to, left by a hard stop between writing a file and recording it or by a removal that failed, and the temporary files of interrupted uploads. The hour spares an upload in progress, which writes its file before recording its row.
 
+The search reads the directory progressively and asks the database about 1000 files at a time, so its memory does not grow with the number of files. A file is only deleted once the database has answered that nothing points to it: when a query fails or takes more than 30 seconds, its 1000 files stay, and the search goes on with the next ones, or gives up after 3 failures in a row. A file that cannot be deleted does not keep the others from being so. A stop of the service interrupts the search between two batches; the one at the next start goes through all the files again.
+
+Each search that removed files, failed or was interrupted logs a line:
+
+| Field | Meaning |
+| --- | --- |
+| `checked` | contents looked up in the database |
+| `removed` | files deleted, temporary ones included |
+| `skipped` | contents left alone because the database did not answer |
+| `failed` | orphans the service could not delete: check the owner and the permissions of the files in `STORAGE_PATH` |
+| `duration` | time taken |
+| `error` | the first failure, with `orphan files not all removed` |
+
+`skipped` and `failed` files only take up space: the next search tries again. `go test -tags integration -run '^$' -bench FileIDs ./internal/disk` measures the time and memory on directories of 10,000 and 100,000 files.
+
 `GET /healthz` answers without the gateway secret: `{"service":"storage","status":"ok","version"}`, the version being the release tag, or `dev` for a local build. Through the gateway: `GET /storage/v1/healthz` with an API key.
 
 Postgres 18 at minimum: replacing a file reads the old ID with `RETURNING old.file_id`.

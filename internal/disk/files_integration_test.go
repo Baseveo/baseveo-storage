@@ -3,6 +3,7 @@
 package disk_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -79,6 +80,16 @@ func writeOld(t *testing.T, path string) {
 	require.NoError(t, os.Chtimes(path, twoHoursAgo, twoHoursAgo))
 }
 
+// collect gathers what FileIDs gives about the files older than an hour, and in how many batches.
+func collect(ctx context.Context, files *disk.Files, batchSize int) (fileIDs []string, batches int, err error) {
+	err = files.FileIDs(ctx, time.Now().Add(-time.Hour), batchSize, func(batch []string) error {
+		batches++
+		fileIDs = append(fileIDs, batch...)
+		return nil
+	})
+	return fileIDs, batches, err
+}
+
 func TestFileIDsListsTheContentsWrittenBefore(t *testing.T) {
 	root := t.TempDir()
 	files, err := disk.New(root)
@@ -89,10 +100,11 @@ func TestFileIDsListsTheContentsWrittenBefore(t *testing.T) {
 	_, err = files.Write(recent, strings.NewReader("x"))
 	require.NoError(t, err)
 
-	fileIDs, err := files.FileIDs(time.Now().Add(-time.Hour))
+	fileIDs, batches, err := collect(t.Context(), files, 10)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{old}, fileIDs)
+	assert.Equal(t, 1, batches)
 }
 
 func TestRemoveUnfinishedDeletesOnlyOldTemporaryFiles(t *testing.T) {
@@ -104,13 +116,64 @@ func TestRemoveUnfinishedDeletesOnlyOldTemporaryFiles(t *testing.T) {
 	writeOld(t, contents)
 	require.NoError(t, os.WriteFile(recent, []byte("part"), 0o600))
 
-	removed, err := files.RemoveUnfinished(time.Now().Add(-time.Hour))
+	removed, err := files.RemoveUnfinished(t.Context(), time.Now().Add(-time.Hour))
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
 	assert.NoFileExists(t, old)
 	assert.FileExists(t, recent, "an upload may still be writing it")
 	assert.FileExists(t, contents)
+}
+
+func TestRemovingEachBatchLeavesNoFileBehind(t *testing.T) {
+	root := t.TempDir()
+	files, err := disk.New(root)
+	require.NoError(t, err)
+	// More than one read of the directory.
+	for range 2500 {
+		writeOld(t, filepath.Join(root, disk.NewFileID()))
+	}
+	largest := 0
+
+	err = files.FileIDs(t.Context(), time.Now().Add(-time.Hour), 100, func(batch []string) error {
+		largest = max(largest, len(batch))
+		for _, fileID := range batch {
+			if err := files.Remove(fileID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 100, largest)
+	left, err := os.ReadDir(root)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+func TestListingStopsWithItsContextAndWithItsVisitor(t *testing.T) {
+	root := t.TempDir()
+	files, err := disk.New(root)
+	require.NoError(t, err)
+	for range 5 {
+		writeOld(t, filepath.Join(root, disk.NewFileID()))
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	errStop := errors.New("stop")
+	calls := 0
+
+	_, batches, cancelledErr := collect(cancelled, files, 2)
+	stoppedErr := files.FileIDs(t.Context(), time.Now(), 2, func([]string) error {
+		calls++
+		return errStop
+	})
+
+	require.ErrorIs(t, cancelledErr, context.Canceled)
+	assert.Zero(t, batches)
+	require.ErrorIs(t, stoppedErr, errStop)
+	assert.Equal(t, 1, calls)
 }
 
 type failingReader struct{ err error }

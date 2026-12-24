@@ -161,11 +161,13 @@ type Files interface {
 	Write(fileID string, content io.Reader) (int64, error)
 	Open(fileID string) (io.ReadSeekCloser, error)
 	Remove(fileID string) error
-	// FileIDs returns the identifiers of the contents last written before before.
-	FileIDs(before time.Time) ([]string, error)
+	// FileIDs calls visit with the identifiers of the contents last written before before, at
+	// most batchSize at a time, until ctx ends or visit fails. visit may remove these contents,
+	// but must not keep the slice.
+	FileIDs(ctx context.Context, before time.Time, batchSize int, visit func(fileIDs []string) error) error
 	// RemoveUnfinished deletes the leftovers of uploads interrupted before before, and returns
-	// how many it deleted.
-	RemoveUnfinished(before time.Time) (int, error)
+	// how many it deleted, even with an error.
+	RemoveUnfinished(ctx context.Context, before time.Time) (int, error)
 }
 
 // FileTooLargeError reports a file over Limit bytes. It unwraps to ErrFileTooLarge.

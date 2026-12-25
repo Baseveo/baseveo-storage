@@ -168,8 +168,8 @@ func (service *Service) List(ctx context.Context, caller Caller, bucket string, 
 	if err := CheckBucketID(bucket); err != nil {
 		return nil, err
 	}
-	if options.Limit <= 0 || options.Limit > maximumListLimit {
-		return nil, &InputError{Reason: ReasonOutOfRange, Parameter: "limit", Message: fmt.Sprintf("limit must be between 1 and %d", maximumListLimit)}
+	if err := checkListLimit(options.Limit); err != nil {
+		return nil, err
 	}
 	if options.Offset < 0 {
 		return nil, &InputError{Reason: ReasonOutOfRange, Parameter: "offset", Message: "offset must not be negative"}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 )
 
@@ -147,8 +148,12 @@ func (handler *Handler) transfer(writer http.ResponseWriter, request *http.Reque
 	writeJSON(writer, status, object)
 }
 
+// pageParameters are those that ask for a page: the answer is then an object, not an array.
+var pageParameters = []string{"search", "sort", "order", "after"}
+
 func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, caller Caller) {
 	parameters := request.URL.Query()
+	paged := slices.ContainsFunc(pageParameters, parameters.Has)
 	options := ListOptions{Prefix: parameters.Get("prefix"), Limit: defaultListLimit}
 	for name, target := range map[string]*int{"limit": &options.Limit, "offset": &options.Offset} {
 		value := parameters.Get(name)
@@ -164,6 +169,10 @@ func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, 
 		}
 		*target = parsed
 	}
+	if paged {
+		handler.page(writer, request, caller, options)
+		return
+	}
 
 	objects, err := handler.service.List(request.Context(), caller, request.PathValue("bucket"), options)
 	if err != nil {
@@ -174,4 +183,26 @@ func (handler *Handler) list(writer http.ResponseWriter, request *http.Request, 
 		objects = []Object{} // an empty JSON array, not null
 	}
 	writeJSON(writer, http.StatusOK, objects)
+}
+
+func (handler *Handler) page(writer http.ResponseWriter, request *http.Request, caller Caller, options ListOptions) {
+	parameters := request.URL.Query()
+	if parameters.Has("offset") {
+		handler.writeFailure(writer, request, &InputError{
+			Reason: ReasonUnexpectedParameter, Parameter: "offset", Message: "offset does not go with search, sort, order or after: continue with next_after",
+		})
+		return
+	}
+	page, err := handler.service.Page(request.Context(), caller, request.PathValue("bucket"), PageRequest{
+		Prefix: options.Prefix, Search: parameters.Get("search"), Sort: parameters.Get("sort"), Order: parameters.Get("order"),
+		Limit: options.Limit, After: parameters.Get("after"),
+	})
+	if err != nil {
+		handler.writeFailure(writer, request, err)
+		return
+	}
+	if page.Objects == nil {
+		page.Objects = []Object{} // an empty JSON array, not null
+	}
+	writeJSON(writer, http.StatusOK, page)
 }

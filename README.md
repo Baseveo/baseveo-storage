@@ -21,7 +21,8 @@ The gateway publishes the service under `/storage/v1` and removes this prefix. I
 | `DELETE /object/{bucket}/{name}` | deletes a file | 200 |
 | `DELETE /object/{bucket}` | deletes up to 1000 files, body `{"names": [...]}`; returns those deleted | 200 |
 | `GET /info/{bucket}/{name}` | describes a file without downloading it | 200 |
-| `GET /list/{bucket}?prefix=&limit=&offset=` | lists files by name; `limit` 100 by default, 1000 at most | 200 |
+| `GET /list/{bucket}?prefix=&limit=&offset=` | lists files by name, as an array; `limit` 100 by default, 1000 at most | 200 |
+| `GET /list/{bucket}?prefix=&search=&sort=&order=&limit=&after=` | searches and sorts files, page by page, see "Searching and sorting files" | 200 and `{"objects", "next_after"}` |
 | `POST /move` | renames or moves, body `{"bucket", "from", "to", "to_bucket"}` (`to_bucket` defaults to `bucket`) | 200 |
 | `POST /copy` | copies, same body; the copy has its own content | 201 |
 | `POST /sign/{bucket}/{name}` | creates a signed download URL, body `{"expires_in": 3600}` (seconds, 7 days at most) | 200 and `{"signed_url"}` |
@@ -38,6 +39,32 @@ A file name is a path such as `alice/photo.png`: at most 1024 bytes, with no emp
 Downloads carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so an uploaded HTML or SVG file cannot run a script on the API's origin. Their `ETag` changes with each upload. `?download` adds `Content-Disposition: attachment`, with the given name (`?download=invoice.pdf`) or the last segment of the path.
 
 Public files are served with the `Cache-Control` given at upload, `max-age=3600` by default: a replaced file can stay cached that long. Other downloads, signed ones included, carry `private, no-cache`.
+
+### Searching and sorting files
+
+`GET /list/{bucket}` answers with a page as soon as it has one of these parameters, even empty:
+
+| Parameter | Role |
+| --- | --- |
+| `search` | keeps the files whose name holds this text, after the `prefix` if there is one |
+| `sort` | `name` (default), `size`, `created_at` or `updated_at` |
+| `order` | `asc` (default) or `desc` |
+| `after` | the `next_after` of the previous page |
+
+```
+GET /list/photos?prefix=alice/&search=%C3%A9t%C3%A9&sort=size&order=desc&limit=50
+{"objects": [{"bucket": "photos", "name": "alice/2026/Été.jpg", "size": 48213, …}], "next_after": "eyJsIjoi…"}
+```
+
+- **Search** is literal: `%`, `_`, `*` and `.` are ordinary characters. Case does not count, in any language; accents do (`ete` does not find `été`). An accented letter is found whether its accent is part of it or apart, as in names from macOS. The text may be in a folder below the prefix, or across one: `search=photos/ch`. An empty search keeps every file.
+- **Order**: files with the same size or date go by name, in the same direction, so that the order is always complete. Names are sorted as in the list without these parameters, by the database's collation.
+- **Pages**: `next_after` is `null` on the last page. Otherwise, send it back in `after` with the same `prefix`, `search`, `sort` and `order`; only `limit` may change. It has no other meaning, and its content may change from one version to the next. `offset` is refused.
+- **Changes between two pages**: a file is neither repeated nor skipped because others come or go, even the last one of the previous page. A file whose own sort value changes, such as `updated_at` when it is replaced, may appear twice or not at all.
+- **Rights** are those of the caller at each request. Files they cannot see are left out before the page is cut: nothing, `next_after` included, tells that they exist. There is no total.
+
+Without any of these parameters, the answer stays an array, sorted by name, with `offset`.
+
+**Speed.** Pages by name follow the primary key and stay fast wherever they are. Sorting by size or date reads the whole prefix for each page, and a search reads names until the page is full. On a developer PC, over a bucket of a million files (`go test -tags integration -run '^$' -bench BenchmarkPage ./internal/postgres/`), a page by name took about 15 ms, by size or date up to 0.5 s, and a search that finds little or nothing about 1 s. These are measurements of one machine, not a promise. Policies add their own cost. `STATEMENT_TIMEOUT` (10 s by default) applies.
 
 ### File metadata
 
@@ -63,7 +90,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `error` | Status | `reason` |
 | --- | --- | --- |
 | `missing_identity` | 401 | |
-| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `content_type_not_allowed`, `invalid_mime_type`, `invalid_metadata`, `metadata_too_large`, `invalid_cache_control`, `invalid_integer`, `out_of_range`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation`; `body_too_large` (413) |
+| `invalid_input` | 400 | `invalid_bucket_id`, `invalid_object_name`, `invalid_content_type`, `content_type_not_allowed`, `invalid_mime_type`, `invalid_metadata`, `metadata_too_large`, `invalid_cache_control`, `invalid_integer`, `out_of_range`, `invalid_text`, `unknown_sort_field`, `unknown_sort_order`, `invalid_cursor`, `unexpected_parameter`, `invalid_json`, `unknown_field`, `invalid_field_type`, `check_violation`; `body_too_large` (413) |
 | `invalid_signature` | 400 | none; `parameter` is `token` |
 | `permission_denied` | 403 | `insufficient_privilege` (privilege or RLS policy) |
 | `not_found` | 404 | none (file absent or invisible to the caller), `unknown_route` |

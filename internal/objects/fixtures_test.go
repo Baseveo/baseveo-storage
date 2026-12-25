@@ -34,6 +34,8 @@ type memoryMetadata struct {
 	unusedFails   func(call int) bool
 	// lastPutCaller is the caller of the last PutObject.
 	lastPutCaller objects.Caller
+	// lastSearch is what the last SearchObjects was asked for.
+	lastSearch objects.SearchOptions
 }
 
 func newMemoryMetadata() *memoryMetadata {
@@ -129,6 +131,23 @@ func (metadata *memoryMetadata) DeleteObject(_ context.Context, _ objects.Caller
 func (metadata *memoryMetadata) ListObjects(_ context.Context, _ objects.Caller, _ string, _ objects.ListOptions) ([]objects.Object, error) {
 	metadata.calls++
 	return nil, metadata.refusal
+}
+
+// SearchObjects ignores the search and the order, which Postgres applies: it goes by name.
+func (metadata *memoryMetadata) SearchObjects(_ context.Context, _ objects.Caller, bucket string, options objects.SearchOptions) ([]objects.Object, error) {
+	metadata.calls++
+	metadata.lastSearch = options
+	if metadata.refusal != nil {
+		return nil, metadata.refusal
+	}
+	var found []objects.Object
+	for _, object := range metadata.objects {
+		if object.Bucket == bucket && (options.After == nil || object.Name > options.After.Name) {
+			found = append(found, object)
+		}
+	}
+	sort.Slice(found, func(first, second int) bool { return found[first].Name < found[second].Name })
+	return found[:min(len(found), options.Limit)], nil
 }
 
 func (metadata *memoryMetadata) GetBucket(_ context.Context, _ objects.Caller, id string) (objects.Bucket, error) {

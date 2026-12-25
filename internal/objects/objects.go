@@ -128,6 +128,8 @@ type Metadata interface {
 	// DeleteObject removes the description and returns it, with the FileID to remove.
 	DeleteObject(ctx context.Context, caller Caller, bucket, name string) (Object, error)
 	ListObjects(ctx context.Context, caller Caller, bucket string, options ListOptions) ([]Object, error)
+	// SearchObjects lists the objects options selects, in the order it gives.
+	SearchObjects(ctx context.Context, caller Caller, bucket string, options SearchOptions) ([]Object, error)
 
 	GetBucket(ctx context.Context, caller Caller, id string) (Bucket, error)
 	UpdateBucket(ctx context.Context, caller Caller, id string, update BucketUpdate) (Bucket, error)

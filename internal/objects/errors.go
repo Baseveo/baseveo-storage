@@ -33,6 +33,13 @@ const (
 	ReasonMetadataTooLarge      = "metadata_too_large"
 	ReasonInvalidCacheControl   = "invalid_cache_control"
 	ReasonInvalidDuration       = "invalid_duration"
+	// ReasonInvalidText is a prefix or a searched text that no name could hold.
+	ReasonInvalidText      = "invalid_text"
+	ReasonUnknownSortField = "unknown_sort_field"
+	ReasonUnknownSortOrder = "unknown_sort_order"
+	ReasonInvalidCursor    = "invalid_cursor"
+	// ReasonUnexpectedParameter is a parameter that does not go with another one.
+	ReasonUnexpectedParameter = "unexpected_parameter"
 )
 
 // DatabaseError is a refusal from Postgres, with the diagnostics it gave. It unwraps to Kind,

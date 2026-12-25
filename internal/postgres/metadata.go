@@ -169,11 +169,7 @@ func (metadata *Metadata) ListObjects(ctx context.Context, caller objects.Caller
 		if err != nil {
 			return err
 		}
-		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (objects.Object, error) {
-			var object objects.Object
-			err := row.Scan(objectTargets(&object)...)
-			return object, err
-		})
+		found, err = pgx.CollectRows(rows, scanObject)
 		return err
 	})
 	return found, translate(err, nil)

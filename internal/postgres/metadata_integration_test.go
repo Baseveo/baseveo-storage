@@ -31,7 +31,7 @@ var (
 
 // setUp migrates the disposable database named by BASEVEO_STORAGE_TEST_DATABASE_URL from an
 // empty storage schema, with an avatars bucket where each user only reaches their own files.
-func setUp(t *testing.T) (*pgxpool.Pool, *postgres.Metadata) {
+func setUp(t testing.TB) (*pgxpool.Pool, *postgres.Metadata) {
 	t.Helper()
 	url := os.Getenv("BASEVEO_STORAGE_TEST_DATABASE_URL")
 	if url == "" {
@@ -65,7 +65,7 @@ const (
 
 // loginPool connects as a login role that can reach nothing but the three request roles, as
 // the service's request pool does in production, after creating it with the superuser pool.
-func loginPool(t *testing.T, superuserPool *pgxpool.Pool) *pgxpool.Pool {
+func loginPool(t testing.TB, superuserPool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	_, err := superuserPool.Exec(t.Context(), `
 		DO $$
